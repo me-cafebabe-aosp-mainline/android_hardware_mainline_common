@@ -64,11 +64,15 @@ static bool isStandardMetadata(AIMapper_MetadataType metadataType) {
 
 int getPlaneLayouts(uint32_t gbmFormat, std::vector<PlaneLayout>* outPlaneLayouts);
 
-// We store the all of metadata with a K,V map [int, struct gralloc_metadata] named gralloc_metadata_prime_fd_map.
-static std::unordered_map<int, struct gralloc_metadata *> gralloc_metadata_prime_fd_map;
+// Immortal singleton map/mutex: __cxa_finalize() must not destroy these
+// while a detached Binder thread is still freeing a buffer.
+static auto& gralloc_metadata_prime_fd_map =
+        *new std::unordered_map<int, struct gralloc_metadata *>();
+static auto& gralloc_metadata_mutex = *new std::mutex();
 
 // Use the existing metadata or create it if it doesn't exist.
 static int createMetadata(gralloc_handle_t *handle, struct gralloc_metadata **outMetadata) {
+    std::lock_guard<std::mutex> lock(gralloc_metadata_mutex);
     auto it = gralloc_metadata_prime_fd_map.find(handle->prime_fd);
     gralloc_metadata_t *md = (it != gralloc_metadata_prime_fd_map.end()) ? it->second : nullptr;
     if (!md) {
@@ -201,10 +205,13 @@ AIMapper_Error GbmMesaMapperV5::freeBuffer(buffer_handle_t _Nonnull buffer) {
     VALIDATE_DRIVER_AND_BUFFER_HANDLE(buffer)
     gralloc_handle_t *hnd = gralloc_handle(buffer);
 
-    auto it_meta = gralloc_metadata_prime_fd_map.find(hnd->prime_fd);
-    if (it_meta != gralloc_metadata_prime_fd_map.end()) {
-        delete it_meta->second;
-        gralloc_metadata_prime_fd_map.erase(it_meta);
+    {
+        std::lock_guard<std::mutex> lock(gralloc_metadata_mutex);
+        auto it_meta = gralloc_metadata_prime_fd_map.find(hnd->prime_fd);
+        if (it_meta != gralloc_metadata_prime_fd_map.end()) {
+            delete it_meta->second;
+            gralloc_metadata_prime_fd_map.erase(it_meta);
+        }
     }
     int ret = gralloc_gm_buffer_free(buffer);
     if (ret) {
@@ -367,31 +374,40 @@ int32_t GbmMesaMapperV5::getStandardMetadata(buffer_handle_t handle, F&& provide
         uint32_t yuvWidth, yuvHeight;
         if (gralloc_gm_get_yuv420_backing_size(hnd->format, hnd->width, hnd->height, &yuvWidth,
                                                &yuvHeight)) {
-            // Y, Cb and Cr in one buffer, see gralloc_gm_get_yuv420_backing_size().
+            // Semi-planar NV12 (Y + interleaved CbCr) in one linear R8 buffer.
             const int64_t stride = hnd->stride;
-            const int64_t chromaStride = stride / 2;
+            const int64_t ySize = stride * hnd->height;
             const int64_t chromaRows = DIV_ROUND_UP(hnd->height, 2);
-            const int64_t chromaSize = chromaStride * chromaRows;
-            const int64_t offsets[] = {0, stride * hnd->height,
-                                       stride * hnd->height + chromaSize};
-            const int64_t sizes[] = {stride * hnd->height, chromaSize, chromaSize};
-            const ExtendableType types[] = {android::gralloc4::PlaneLayoutComponentType_Y,
-                                            android::gralloc4::PlaneLayoutComponentType_CB,
-                                            android::gralloc4::PlaneLayoutComponentType_CR};
-            for (size_t plane = 0; plane < 3; plane++) {
-                const int32_t subsampling = plane == 0 ? 1 : 2;
-                planeLayouts.push_back({
-                        .components = {{.type = types[plane], .offsetInBits = 0, .sizeInBits = 8}},
-                        .offsetInBytes = offsets[plane],
-                        .sampleIncrementInBits = 8,
-                        .strideInBytes = plane == 0 ? stride : chromaStride,
-                        .widthInSamples = static_cast<int64_t>(hnd->width) / subsampling,
-                        .heightInSamples = static_cast<int64_t>(hnd->height) / subsampling,
-                        .totalSizeInBytes = sizes[plane],
-                        .horizontalSubsampling = subsampling,
-                        .verticalSubsampling = subsampling,
-                });
-            }
+            const int64_t chromaSize = stride * chromaRows;
+            planeLayouts.push_back({
+                    .components = {{.type = android::gralloc4::PlaneLayoutComponentType_Y,
+                                    .offsetInBits = 0,
+                                    .sizeInBits = 8}},
+                    .offsetInBytes = 0,
+                    .sampleIncrementInBits = 8,
+                    .strideInBytes = stride,
+                    .widthInSamples = static_cast<int64_t>(hnd->width),
+                    .heightInSamples = static_cast<int64_t>(hnd->height),
+                    .totalSizeInBytes = ySize,
+                    .horizontalSubsampling = 1,
+                    .verticalSubsampling = 1,
+            });
+            planeLayouts.push_back({
+                    .components = {{.type = android::gralloc4::PlaneLayoutComponentType_CB,
+                                    .offsetInBits = 0,
+                                    .sizeInBits = 8},
+                                   {.type = android::gralloc4::PlaneLayoutComponentType_CR,
+                                    .offsetInBits = 8,
+                                    .sizeInBits = 8}},
+                    .offsetInBytes = ySize,
+                    .sampleIncrementInBits = 16,
+                    .strideInBytes = stride,
+                    .widthInSamples = static_cast<int64_t>(DIV_ROUND_UP(hnd->width, 2)),
+                    .heightInSamples = chromaRows,
+                    .totalSizeInBytes = chromaSize,
+                    .horizontalSubsampling = 2,
+                    .verticalSubsampling = 2,
+            });
             return provide(planeLayouts);
         }
         getPlaneLayouts(gralloc_gm_android_format_to_gbm_format(hnd->format), &planeLayouts);

@@ -20,7 +20,7 @@
 #include <string.h>
 #include <syscall.h>
 
-// #include <mutex>
+#include <mutex>
 #include <unordered_map>
 
 #include <cutils/log.h>
@@ -31,11 +31,14 @@
 
 #include "log.h"
 
-// We store the BO with a K,V map [buffer_handle_t, struct gbm_bo] named gbm_bo_handle_map.
-static std::unordered_map<buffer_handle_t, struct gbm_bo *> gbm_bo_handle_map;
-
-// static std::mutex _gbm_bo_handle_map_mutex;
-// static std::mutex _gbm_dev_mutex;
+// We store the BO with a K,V map [buffer_handle_t, struct gbm_bo] named
+// gbm_bo_handle_map. These are immortal singletons: __cxa_finalize() must
+// never destroy them while a detached Binder thread is still freeing a
+// buffer.
+static auto& gbm_bo_handle_map =
+        *new std::unordered_map<buffer_handle_t, struct gbm_bo *>();
+static auto& _gbm_bo_handle_map_mutex = *new std::mutex();
+static auto& _gbm_dev_mutex = *new std::mutex();
 
 static int _gbm_dev_fd = -1;
 static struct gbm_device* _gbm_dev = nullptr;
@@ -125,6 +128,8 @@ uint32_t gralloc_gm_android_format_to_gbm_format(uint32_t android_format)
         fmt = GBM_FORMAT_YUV422;
         break;
     case HAL_PIXEL_FORMAT_YCbCr_420_888:
+        fmt = GBM_FORMAT_NV12;
+        break;
     case HAL_PIXEL_FORMAT_YCrCb_420_SP:
         fmt = GBM_FORMAT_YUV420;
         break;
@@ -297,7 +302,7 @@ int gralloc_gbm_device_create(int fd, struct gbm_device **dev) {
         return -EINVAL;
     }
 
-    // std::lock_guard<std::mutex> lock(_gbm_dev_mutex);
+    std::lock_guard<std::mutex> lock(_gbm_dev_mutex);
 
     if ((_gbm_dev_fd > 0) && _gbm_dev) {
         *dev = _gbm_dev;
@@ -431,6 +436,7 @@ int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_st
     if (gralloc_gm_get_yuv420_backing_size(handle->format, handle->width, handle->height,
                                            &yuv_width, &yuv_height)) {
         format = GBM_FORMAT_R8;
+        flags |= GBM_BO_USE_LINEAR;
         width = yuv_width;
         height = yuv_height;
     }
@@ -453,7 +459,7 @@ int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_st
 #endif
 
     {
-        // std::lock_guard<std::mutex> lock(_gbm_bo_handle_map_mutex);
+        std::lock_guard<std::mutex> lock(_gbm_bo_handle_map_mutex);
         gbm_bo_handle_map.emplace(buffer_handle, bo);
     }
 
@@ -469,7 +475,7 @@ int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_st
 }
 
 struct gbm_bo *gralloc_get_gbm_bo_from_handle(buffer_handle_t handle) {
-    // std::lock_guard<std::mutex> lock(_gbm_bo_handle_map_mutex);
+    std::lock_guard<std::mutex> lock(_gbm_bo_handle_map_mutex);
     auto it = gbm_bo_handle_map.find(handle);
     return (it != gbm_bo_handle_map.end()) ? it->second : nullptr;
 }
@@ -612,6 +618,15 @@ int gralloc_gbm_bo_lock_ycbcr(buffer_handle_t handle,
     memset(ycbcr->reserved, 0, sizeof(ycbcr->reserved));
 
     switch (hnd->format) {
+    case HAL_PIXEL_FORMAT_YCbCr_420_888:
+        ystride = cstride = hnd->stride;
+        ycbcr->y = addr;
+        ycbcr->cb = (unsigned char *)addr + ystride * hnd->height;
+        ycbcr->cr = (unsigned char *)addr + ystride * hnd->height + 1;
+        ycbcr->ystride = ystride;
+        ycbcr->cstride = cstride;
+        ycbcr->chroma_step = 2;
+        break;
     case HAL_PIXEL_FORMAT_YCrCb_420_SP:
         ystride = cstride = ALIGN(hnd->width, 16);
         ycbcr->y = addr;
@@ -690,7 +705,7 @@ int gralloc_gm_buffer_import(buffer_handle_t buffer_handle) {
     }
 
     {
-        // std::lock_guard<std::mutex> lock(_gbm_bo_handle_map_mutex);
+        std::lock_guard<std::mutex> lock(_gbm_bo_handle_map_mutex);
         if (gbm_bo_handle_map.count(buffer_handle)) {
             log_e("Duplicated buffer was requested to be imported.");
             return -EINVAL;
@@ -767,7 +782,17 @@ int gralloc_gm_buffer_import(buffer_handle_t buffer_handle) {
         return -EINVAL;
     }
 
-    gbm_bo_handle_map.emplace(buffer_handle, bo);
+    bool duplicate = false;
+    {
+        std::lock_guard<std::mutex> lock(_gbm_bo_handle_map_mutex);
+        duplicate = !gbm_bo_handle_map.emplace(buffer_handle, bo).second;
+    }
+    if (duplicate) {
+        log_e("Buffer appeared during import; dropping duplicate.");
+        // Drop the map lock before destroying the BO.
+        gbm_priv_ops.gbm_bo_destroy(bo);
+        return -EINVAL;
+    }
 
     log_v("imported buffer: bo %p, prime_fd=%d, width=%d, height=%d, handle->stride=%d, format=%d",
         bo, handle->prime_fd, handle->width, handle->height, handle->stride, format);
@@ -777,44 +802,30 @@ int gralloc_gm_buffer_import(buffer_handle_t buffer_handle) {
 }
 
 int gralloc_gm_buffer_free(buffer_handle_t handle) {
-    struct gbm_bo *bo = gralloc_get_gbm_bo_from_handle(handle);
     auto hnd = gralloc_handle(handle);
-
     if (!hnd) {
         log_e("Failed to convert buffer_handle_t to gralloc_handle_t, err=%d", -errno);
         return -errno;
     }
 
-    if (!bo) {
-        log_e("Failed to get BO from handle, err=%d", -errno);
-        return -errno;
+    struct gbm_bo *bo = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(_gbm_bo_handle_map_mutex);
+        auto it = gbm_bo_handle_map.find(handle);
+        if (it == gbm_bo_handle_map.end()) {
+            log_e("Failed to get BO from handle");
+            return -EINVAL;
+        }
+        bo = it->second;
+        gbm_bo_handle_map.erase(it);
     }
 
-    // std::lock_guard<std::mutex> lock(_gbm_bo_handle_map_mutex);
-    bo = gralloc_get_gbm_bo_from_handle(handle);
-    if (!bo) {
-        log_e("Failed to get BO from handle, err=%d", -errno);
-        return -errno;
-    }
-    gbm_bo_handle_map.erase(handle);
-
-    auto it_bo = gbm_bo_handle_map.find(handle);
-    if (it_bo != gbm_bo_handle_map.end()) {
-        gbm_bo_handle_map.erase(it_bo);
-    }
-
+    // Drop the map lock before destroying the BO; gbm_bo_destroy may call
+    // back into DRM and must not run while holding the handle-table lock.
     gbm_priv_ops.gbm_bo_destroy(bo);
 
     log_v("freed buffer: prime_fd=%d, width=%d, height=%d, hnd->stride=%d",
         hnd->prime_fd, hnd->width, hnd->height, hnd->stride);
 
     return 0;
-}
-
-__attribute__((destructor)) void _cleanup_all() {
-    _gbm_dev_fd = -1;
-    if (_gbm_dev) {
-        gbm_priv_ops.gbm_device_destroy(_gbm_dev);
-        _gbm_dev = nullptr;
-    }
 }

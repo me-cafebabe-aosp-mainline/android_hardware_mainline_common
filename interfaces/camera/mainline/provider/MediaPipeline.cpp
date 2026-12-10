@@ -159,7 +159,16 @@ std::vector<FormatDescription> EvaluateFormats(MediaPipeline* pipeline, SubDevic
                                                bool raw) {
     // (sensor code, output code at the converters, code at the video node)
     std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> candidates;
-    const std::vector<uint32_t> sensor_codes = sensor->EnumerateCodes(pipeline->sensor_pad);
+    // Use the sensor's active Bayer order. Enumerating every supported code
+    // lets the first (often wrong) Bayer pattern win: OV8856 is SGRBG10
+    // (0x300a) but the list starts at SBGGR10 (0x3007), which programs pBAA
+    // and makes the VFE link validation fail with -EPIPE.
+    std::vector<uint32_t> sensor_codes;
+    const auto active = sensor->GetFormat(pipeline->sensor_pad);
+    if (active.ok() && active->code != 0)
+        sensor_codes.push_back(active->code);
+    else
+        sensor_codes = sensor->EnumerateCodes(pipeline->sensor_pad);
     const auto converter = std::find_if(pipeline->hops.begin(), pipeline->hops.end(),
                                         [](const auto& hop) { return hop.converter; });
     if (raw) {
