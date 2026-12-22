@@ -374,30 +374,67 @@ int32_t GbmMesaMapperV5::getStandardMetadata(buffer_handle_t handle, F&& provide
         uint32_t yuvWidth, yuvHeight;
         if (gralloc_gm_get_yuv420_backing_size(hnd->format, hnd->width, hnd->height, &yuvWidth,
                                                &yuvHeight)) {
-            // Y, Cb and Cr in one buffer, see gralloc_gm_get_yuv420_backing_size().
             const int64_t stride = hnd->stride;
-            const int64_t chromaStride = stride / 2;
             const int64_t chromaRows = DIV_ROUND_UP(hnd->height, 2);
-            const int64_t chromaSize = chromaStride * chromaRows;
-            const int64_t offsets[] = {0, stride * hnd->height,
-                                       stride * hnd->height + chromaSize};
-            const int64_t sizes[] = {stride * hnd->height, chromaSize, chromaSize};
-            const ExtendableType types[] = {android::gralloc4::PlaneLayoutComponentType_Y,
-                                            android::gralloc4::PlaneLayoutComponentType_CB,
-                                            android::gralloc4::PlaneLayoutComponentType_CR};
-            for (size_t plane = 0; plane < 3; plane++) {
-                const int32_t subsampling = plane == 0 ? 1 : 2;
+            if (gralloc_gm_use_ycbcr_420_888_nv12()) {
+                // Semi-planar NV12 (Y + interleaved CbCr) in one linear R8 buffer.
+                const int64_t ySize = stride * hnd->height;
+                const int64_t chromaSize = stride * chromaRows;
                 planeLayouts.push_back({
-                        .components = {{.type = types[plane], .offsetInBits = 0, .sizeInBits = 8}},
-                        .offsetInBytes = offsets[plane],
+                        .components = {{.type = android::gralloc4::PlaneLayoutComponentType_Y,
+                                        .offsetInBits = 0,
+                                        .sizeInBits = 8}},
+                        .offsetInBytes = 0,
                         .sampleIncrementInBits = 8,
-                        .strideInBytes = plane == 0 ? stride : chromaStride,
-                        .widthInSamples = static_cast<int64_t>(hnd->width) / subsampling,
-                        .heightInSamples = static_cast<int64_t>(hnd->height) / subsampling,
-                        .totalSizeInBytes = sizes[plane],
-                        .horizontalSubsampling = subsampling,
-                        .verticalSubsampling = subsampling,
+                        .strideInBytes = stride,
+                        .widthInSamples = static_cast<int64_t>(hnd->width),
+                        .heightInSamples = static_cast<int64_t>(hnd->height),
+                        .totalSizeInBytes = ySize,
+                        .horizontalSubsampling = 1,
+                        .verticalSubsampling = 1,
                 });
+                planeLayouts.push_back({
+                        .components = {{.type = android::gralloc4::PlaneLayoutComponentType_CB,
+                                        .offsetInBits = 0,
+                                        .sizeInBits = 8},
+                                       {.type = android::gralloc4::PlaneLayoutComponentType_CR,
+                                        .offsetInBits = 8,
+                                        .sizeInBits = 8}},
+                        .offsetInBytes = ySize,
+                        .sampleIncrementInBits = 16,
+                        .strideInBytes = stride,
+                        .widthInSamples = static_cast<int64_t>(DIV_ROUND_UP(hnd->width, 2)),
+                        .heightInSamples = chromaRows,
+                        .totalSizeInBytes = chromaSize,
+                        .horizontalSubsampling = 2,
+                        .verticalSubsampling = 2,
+                });
+            } else {
+                // Planar I420 (Y, Cb and Cr) in one R8 buffer.
+                const int64_t chromaStride = stride / 2;
+                const int64_t chromaSize = chromaStride * chromaRows;
+                const int64_t offsets[] = {0, stride * hnd->height,
+                                           stride * hnd->height + chromaSize};
+                const int64_t sizes[] = {stride * hnd->height, chromaSize, chromaSize};
+                const ExtendableType types[] = {android::gralloc4::PlaneLayoutComponentType_Y,
+                                                android::gralloc4::PlaneLayoutComponentType_CB,
+                                                android::gralloc4::PlaneLayoutComponentType_CR};
+                for (size_t plane = 0; plane < 3; plane++) {
+                    const int32_t subsampling = plane == 0 ? 1 : 2;
+                    planeLayouts.push_back({
+                            .components = {{.type = types[plane],
+                                            .offsetInBits = 0,
+                                            .sizeInBits = 8}},
+                            .offsetInBytes = offsets[plane],
+                            .sampleIncrementInBits = 8,
+                            .strideInBytes = plane == 0 ? stride : chromaStride,
+                            .widthInSamples = static_cast<int64_t>(hnd->width) / subsampling,
+                            .heightInSamples = static_cast<int64_t>(hnd->height) / subsampling,
+                            .totalSizeInBytes = sizes[plane],
+                            .horizontalSubsampling = subsampling,
+                            .verticalSubsampling = subsampling,
+                    });
+                }
             }
             return provide(planeLayouts);
         }

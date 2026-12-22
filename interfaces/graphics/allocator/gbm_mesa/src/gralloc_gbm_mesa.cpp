@@ -83,6 +83,11 @@ int gralloc_gbm_device_init() {
 // in <mesa_dir>/src/gbm/backends/dri/gbm_dri.c
 // The DRI supported formats can be found at dri2_format_table[]
 // in <mesa_dir>/src/gallium/frontends/dri/dri_helpers.c
+bool gralloc_gm_use_ycbcr_420_888_nv12() {
+    static const bool enabled = property_get_bool(GRALLOC_YCBCR_420_888_NV12_PROP, false);
+    return enabled;
+}
+
 uint32_t gralloc_gm_android_format_to_gbm_format(uint32_t android_format)
 {
     uint32_t fmt;
@@ -128,6 +133,8 @@ uint32_t gralloc_gm_android_format_to_gbm_format(uint32_t android_format)
         fmt = GBM_FORMAT_YUV422;
         break;
     case HAL_PIXEL_FORMAT_YCbCr_420_888:
+        fmt = gralloc_gm_use_ycbcr_420_888_nv12() ? GBM_FORMAT_NV12 : GBM_FORMAT_YUV420;
+        break;
     case HAL_PIXEL_FORMAT_YCrCb_420_SP:
         fmt = GBM_FORMAT_YUV420;
         break;
@@ -434,6 +441,8 @@ int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_st
     if (gralloc_gm_get_yuv420_backing_size(handle->format, handle->width, handle->height,
                                            &yuv_width, &yuv_height)) {
         format = GBM_FORMAT_R8;
+        if (gralloc_gm_use_ycbcr_420_888_nv12())
+            flags |= GBM_BO_USE_LINEAR;
         width = yuv_width;
         height = yuv_height;
     }
@@ -615,6 +624,19 @@ int gralloc_gbm_bo_lock_ycbcr(buffer_handle_t handle,
     memset(ycbcr->reserved, 0, sizeof(ycbcr->reserved));
 
     switch (hnd->format) {
+    case HAL_PIXEL_FORMAT_YCbCr_420_888:
+        if (!gralloc_gm_use_ycbcr_420_888_nv12()) {
+            log_e("Can not lock buffer, invalid format: 0x%x", hnd->format);
+            return -EINVAL;
+        }
+        ystride = cstride = hnd->stride;
+        ycbcr->y = addr;
+        ycbcr->cb = (unsigned char *)addr + ystride * hnd->height;
+        ycbcr->cr = (unsigned char *)addr + ystride * hnd->height + 1;
+        ycbcr->ystride = ystride;
+        ycbcr->cstride = cstride;
+        ycbcr->chroma_step = 2;
+        break;
     case HAL_PIXEL_FORMAT_YCrCb_420_SP:
         ystride = cstride = ALIGN(hnd->width, 16);
         ycbcr->y = addr;
