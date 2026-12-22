@@ -743,6 +743,27 @@ int gralloc_gbm_bo_lock_ycbcr(buffer_handle_t handle,
 
     log_v("handle %p, hnd %p, usage 0x%x", handle, hnd, usage);
 
+    switch (hnd->format) {
+    case HAL_PIXEL_FORMAT_YCbCr_420_888:
+        if (!gralloc_gm_use_ycbcr_420_888_nv12()) {
+            log_e("Can not lock buffer, invalid format: 0x%x", hnd->format);
+            return -EINVAL;
+        }
+        break;
+    case HAL_PIXEL_FORMAT_YCBCR_P010:
+        if (!gralloc_gm_use_ycbcr_p010_linear()) {
+            log_e("Can not lock buffer, invalid format: 0x%x", hnd->format);
+            return -EINVAL;
+        }
+        break;
+    case HAL_PIXEL_FORMAT_YCrCb_420_SP:
+    case HAL_PIXEL_FORMAT_YV12:
+        break;
+    default:
+        log_e("Can not lock buffer, invalid format: 0x%x", hnd->format);
+        return -EINVAL;
+    }
+
     err = gralloc_gbm_bo_lock(handle, usage, x, y, w, h, &addr);
     if (err)
         return err;
@@ -751,10 +772,6 @@ int gralloc_gbm_bo_lock_ycbcr(buffer_handle_t handle,
 
     switch (hnd->format) {
     case HAL_PIXEL_FORMAT_YCbCr_420_888:
-        if (!gralloc_gm_use_ycbcr_420_888_nv12()) {
-            log_e("Can not lock buffer, invalid format: 0x%x", hnd->format);
-            return -EINVAL;
-        }
         ystride = cstride = hnd->stride;
         ycbcr->y = addr;
         ycbcr->cb = (unsigned char *)addr + ystride * hnd->height;
@@ -764,10 +781,6 @@ int gralloc_gbm_bo_lock_ycbcr(buffer_handle_t handle,
         ycbcr->chroma_step = 2;
         break;
     case HAL_PIXEL_FORMAT_YCBCR_P010:
-        if (!gralloc_gm_use_ycbcr_p010_linear()) {
-            log_e("Can not lock buffer, invalid format: 0x%x", hnd->format);
-            return -EINVAL;
-        }
         ystride = cstride = hnd->stride;
         ycbcr->y = addr;
         ycbcr->cb = (unsigned char *)addr + ystride * hnd->height;
@@ -790,14 +803,12 @@ int gralloc_gbm_bo_lock_ycbcr(buffer_handle_t handle,
         cstride = ALIGN(ystride / 2, 16);
         ycbcr->y = addr;
         ycbcr->cr = (unsigned char *)addr + ystride * hnd->height;
-        ycbcr->cb = (unsigned char *)addr + ystride * hnd->height + cstride * hnd->height / 2;
+        ycbcr->cb = (unsigned char *)addr + ystride * hnd->height +
+                    cstride * DIV_ROUND_UP(hnd->height, 2);
         ycbcr->ystride = ystride;
         ycbcr->cstride = cstride;
         ycbcr->chroma_step = 1;
         break;
-    default:
-        log_e("Can not lock buffer, invalid format: 0x%x", hnd->format);
-        return -EINVAL;
     }
 
     return 0;

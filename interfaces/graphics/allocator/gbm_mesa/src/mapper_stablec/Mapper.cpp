@@ -651,8 +651,10 @@ int32_t GbmMesaMapperV5::getStandardMetadata(buffer_handle_t handle, F&& provide
                             .offsetInBytes = offsets[plane],
                             .sampleIncrementInBits = 8,
                             .strideInBytes = plane == 0 ? stride : chromaStride,
-                            .widthInSamples = static_cast<int64_t>(hnd->width) / subsampling,
-                            .heightInSamples = static_cast<int64_t>(hnd->height) / subsampling,
+                            .widthInSamples =
+                                    static_cast<int64_t>(DIV_ROUND_UP(hnd->width, subsampling)),
+                            .heightInSamples =
+                                    static_cast<int64_t>(DIV_ROUND_UP(hnd->height, subsampling)),
                             .totalSizeInBytes = sizes[plane],
                             .horizontalSubsampling = subsampling,
                             .verticalSubsampling = subsampling,
