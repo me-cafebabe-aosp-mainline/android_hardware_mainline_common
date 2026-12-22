@@ -740,8 +740,8 @@ int32_t GbmMesaMapperV5::getStandardMetadata(buffer_handle_t handle, F&& provide
         }
         if (hnd->format == HAL_PIXEL_FORMAT_YV12) {
             // Planar YV12 in one linear GR88 buffer, matching gralloc_gbm_bo_lock_ycbcr().
-            const int64_t yStride = static_cast<int64_t>(hnd->width);
-            const int64_t cStride = ALIGN(yStride / 2, 16);
+            const int64_t yStride = static_cast<int64_t>(hnd->stride);
+            const int64_t cStride = yStride / 2;
             const int64_t chromaRows = DIV_ROUND_UP(static_cast<int64_t>(hnd->height), 2);
             const int64_t ySize = yStride * static_cast<int64_t>(hnd->height);
             const int64_t chromaSize = cStride * chromaRows;
@@ -788,7 +788,7 @@ int32_t GbmMesaMapperV5::getStandardMetadata(buffer_handle_t handle, F&& provide
         }
         if (hnd->format == HAL_PIXEL_FORMAT_YCrCb_420_SP) {
             // Semi-planar NV21 in one linear buffer, matching gralloc_gbm_bo_lock_ycbcr().
-            const int64_t yStride = ALIGN(static_cast<int64_t>(hnd->width), 16);
+            const int64_t yStride = static_cast<int64_t>(hnd->stride);
             const int64_t cStride = yStride;
             const int64_t chromaRows = DIV_ROUND_UP(static_cast<int64_t>(hnd->height), 2);
             const int64_t ySize = yStride * static_cast<int64_t>(hnd->height);

@@ -790,7 +790,7 @@ int gralloc_gbm_bo_lock_ycbcr(buffer_handle_t handle,
         ycbcr->chroma_step = 4;
         break;
     case HAL_PIXEL_FORMAT_YCrCb_420_SP:
-        ystride = cstride = ALIGN(hnd->width, 16);
+        ystride = cstride = hnd->stride;
         ycbcr->y = addr;
         ycbcr->cr = (unsigned char *)addr + ystride * hnd->height;
         ycbcr->cb = (unsigned char *)addr + ystride * hnd->height + 1;
@@ -799,8 +799,8 @@ int gralloc_gbm_bo_lock_ycbcr(buffer_handle_t handle,
         ycbcr->chroma_step = 2;
         break;
     case HAL_PIXEL_FORMAT_YV12:
-        ystride = hnd->width;
-        cstride = ALIGN(ystride / 2, 16);
+        ystride = hnd->stride;
+        cstride = ystride / 2;
         ycbcr->y = addr;
         ycbcr->cr = (unsigned char *)addr + ystride * hnd->height;
         ycbcr->cb = (unsigned char *)addr + ystride * hnd->height +
