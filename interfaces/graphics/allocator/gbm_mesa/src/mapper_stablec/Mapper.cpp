@@ -64,11 +64,15 @@ static bool isStandardMetadata(AIMapper_MetadataType metadataType) {
 
 int getPlaneLayouts(uint32_t gbmFormat, std::vector<PlaneLayout>* outPlaneLayouts);
 
-// We store the all of metadata with a K,V map [int, struct gralloc_metadata] named gralloc_metadata_prime_fd_map.
-static std::unordered_map<int, struct gralloc_metadata *> gralloc_metadata_prime_fd_map;
+// Immortal singleton map/mutex: __cxa_finalize() must not destroy these
+// while a detached Binder thread is still freeing a buffer.
+static auto& gralloc_metadata_prime_fd_map =
+        *new std::unordered_map<int, struct gralloc_metadata *>();
+static auto& gralloc_metadata_mutex = *new std::mutex();
 
 // Use the existing metadata or create it if it doesn't exist.
 static int createMetadata(gralloc_handle_t *handle, struct gralloc_metadata **outMetadata) {
+    std::lock_guard<std::mutex> lock(gralloc_metadata_mutex);
     auto it = gralloc_metadata_prime_fd_map.find(handle->prime_fd);
     gralloc_metadata_t *md = (it != gralloc_metadata_prime_fd_map.end()) ? it->second : nullptr;
     if (!md) {
@@ -201,10 +205,13 @@ AIMapper_Error GbmMesaMapperV5::freeBuffer(buffer_handle_t _Nonnull buffer) {
     VALIDATE_DRIVER_AND_BUFFER_HANDLE(buffer)
     gralloc_handle_t *hnd = gralloc_handle(buffer);
 
-    auto it_meta = gralloc_metadata_prime_fd_map.find(hnd->prime_fd);
-    if (it_meta != gralloc_metadata_prime_fd_map.end()) {
-        delete it_meta->second;
-        gralloc_metadata_prime_fd_map.erase(it_meta);
+    {
+        std::lock_guard<std::mutex> lock(gralloc_metadata_mutex);
+        auto it_meta = gralloc_metadata_prime_fd_map.find(hnd->prime_fd);
+        if (it_meta != gralloc_metadata_prime_fd_map.end()) {
+            delete it_meta->second;
+            gralloc_metadata_prime_fd_map.erase(it_meta);
+        }
     }
     int ret = gralloc_gm_buffer_free(buffer);
     if (ret) {

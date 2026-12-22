@@ -31,12 +31,14 @@
 
 #include "log.h"
 
-// We store the BO with a K,V map [buffer_handle_t, struct gbm_bo] named gbm_bo_handle_map.
-static std::unordered_map<buffer_handle_t, struct gbm_bo *> gbm_bo_handle_map;
-
-// Binder, MediaCodec and render threads share this map inside one process.
-static std::mutex _gbm_bo_handle_map_mutex;
-// static std::mutex _gbm_dev_mutex;
+// We store the BO with a K,V map [buffer_handle_t, struct gbm_bo] named
+// gbm_bo_handle_map. These are immortal singletons: __cxa_finalize() must
+// never destroy them while a detached Binder thread is still freeing a
+// buffer.
+static auto& gbm_bo_handle_map =
+        *new std::unordered_map<buffer_handle_t, struct gbm_bo *>();
+static auto& _gbm_bo_handle_map_mutex = *new std::mutex();
+static auto& _gbm_dev_mutex = *new std::mutex();
 
 static int _gbm_dev_fd = -1;
 static struct gbm_device* _gbm_dev = nullptr;
@@ -298,7 +300,7 @@ int gralloc_gbm_device_create(int fd, struct gbm_device **dev) {
         return -EINVAL;
     }
 
-    // std::lock_guard<std::mutex> lock(_gbm_dev_mutex);
+    std::lock_guard<std::mutex> lock(_gbm_dev_mutex);
 
     if ((_gbm_dev_fd > 0) && _gbm_dev) {
         *dev = _gbm_dev;
@@ -768,9 +770,16 @@ int gralloc_gm_buffer_import(buffer_handle_t buffer_handle) {
         return -EINVAL;
     }
 
+    bool duplicate = false;
     {
         std::lock_guard<std::mutex> lock(_gbm_bo_handle_map_mutex);
-        gbm_bo_handle_map.emplace(buffer_handle, bo);
+        duplicate = !gbm_bo_handle_map.emplace(buffer_handle, bo).second;
+    }
+    if (duplicate) {
+        log_e("Buffer appeared during import; dropping duplicate.");
+        // Drop the map lock before destroying the BO.
+        gbm_priv_ops.gbm_bo_destroy(bo);
+        return -EINVAL;
     }
 
     log_v("imported buffer: bo %p, prime_fd=%d, width=%d, height=%d, handle->stride=%d, format=%d",
@@ -781,41 +790,29 @@ int gralloc_gm_buffer_import(buffer_handle_t buffer_handle) {
 }
 
 int gralloc_gm_buffer_free(buffer_handle_t handle) {
-    struct gbm_bo *bo = gralloc_get_gbm_bo_from_handle(handle);
     auto hnd = gralloc_handle(handle);
-
     if (!hnd) {
         log_e("Failed to convert buffer_handle_t to gralloc_handle_t, err=%d", -errno);
         return -errno;
     }
 
-    if (!bo) {
-        log_e("Failed to get BO from handle, err=%d", -errno);
-        return -errno;
-    }
-
+    struct gbm_bo *bo = nullptr;
     {
         std::lock_guard<std::mutex> lock(_gbm_bo_handle_map_mutex);
         auto it = gbm_bo_handle_map.find(handle);
         if (it == gbm_bo_handle_map.end()) {
-            log_e("Failed to get BO from handle, err=%d", -errno);
-            return -errno;
+            log_e("Failed to get BO from handle");
+            return -EINVAL;
         }
         bo = it->second;
         gbm_bo_handle_map.erase(it);
     }
 
+    // Drop the map lock before destroying the BO; gbm_bo_destroy may call
+    // back into DRM and must not run while holding the handle-table lock.
     gbm_priv_ops.gbm_bo_destroy(bo);
     log_v("freed buffer: prime_fd=%d, width=%d, height=%d, hnd->stride=%d",
         hnd->prime_fd, hnd->width, hnd->height, hnd->stride);
 
     return 0;
-}
-
-__attribute__((destructor)) void _cleanup_all() {
-    _gbm_dev_fd = -1;
-    if (_gbm_dev) {
-        gbm_priv_ops.gbm_device_destroy(_gbm_dev);
-        _gbm_dev = nullptr;
-    }
 }
