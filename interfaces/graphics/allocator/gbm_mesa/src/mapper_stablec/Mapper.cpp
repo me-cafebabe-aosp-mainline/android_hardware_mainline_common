@@ -697,6 +697,92 @@ int32_t GbmMesaMapperV5::getStandardMetadata(buffer_handle_t handle, F&& provide
             });
             return provide(planeLayouts);
         }
+        if (hnd->format == HAL_PIXEL_FORMAT_YV12) {
+            // Planar YV12 in one linear GR88 buffer, matching gralloc_gbm_bo_lock_ycbcr().
+            const int64_t yStride = static_cast<int64_t>(hnd->width);
+            const int64_t cStride = ALIGN(yStride / 2, 16);
+            const int64_t chromaRows = DIV_ROUND_UP(static_cast<int64_t>(hnd->height), 2);
+            const int64_t ySize = yStride * static_cast<int64_t>(hnd->height);
+            const int64_t chromaSize = cStride * chromaRows;
+            planeLayouts.push_back({
+                    .components = {{.type = android::gralloc4::PlaneLayoutComponentType_Y,
+                                    .offsetInBits = 0,
+                                    .sizeInBits = 8}},
+                    .offsetInBytes = 0,
+                    .sampleIncrementInBits = 8,
+                    .strideInBytes = yStride,
+                    .widthInSamples = static_cast<int64_t>(hnd->width),
+                    .heightInSamples = static_cast<int64_t>(hnd->height),
+                    .totalSizeInBytes = ySize,
+                    .horizontalSubsampling = 1,
+                    .verticalSubsampling = 1,
+            });
+            planeLayouts.push_back({
+                    .components = {{.type = android::gralloc4::PlaneLayoutComponentType_CR,
+                                    .offsetInBits = 0,
+                                    .sizeInBits = 8}},
+                    .offsetInBytes = ySize,
+                    .sampleIncrementInBits = 8,
+                    .strideInBytes = cStride,
+                    .widthInSamples = static_cast<int64_t>(DIV_ROUND_UP(hnd->width, 2)),
+                    .heightInSamples = chromaRows,
+                    .totalSizeInBytes = chromaSize,
+                    .horizontalSubsampling = 2,
+                    .verticalSubsampling = 2,
+            });
+            planeLayouts.push_back({
+                    .components = {{.type = android::gralloc4::PlaneLayoutComponentType_CB,
+                                    .offsetInBits = 0,
+                                    .sizeInBits = 8}},
+                    .offsetInBytes = ySize + chromaSize,
+                    .sampleIncrementInBits = 8,
+                    .strideInBytes = cStride,
+                    .widthInSamples = static_cast<int64_t>(DIV_ROUND_UP(hnd->width, 2)),
+                    .heightInSamples = chromaRows,
+                    .totalSizeInBytes = chromaSize,
+                    .horizontalSubsampling = 2,
+                    .verticalSubsampling = 2,
+            });
+            return provide(planeLayouts);
+        }
+        if (hnd->format == HAL_PIXEL_FORMAT_YCrCb_420_SP) {
+            // Semi-planar NV21 in one linear buffer, matching gralloc_gbm_bo_lock_ycbcr().
+            const int64_t yStride = ALIGN(static_cast<int64_t>(hnd->width), 16);
+            const int64_t cStride = yStride;
+            const int64_t chromaRows = DIV_ROUND_UP(static_cast<int64_t>(hnd->height), 2);
+            const int64_t ySize = yStride * static_cast<int64_t>(hnd->height);
+            const int64_t chromaSize = cStride * chromaRows;
+            planeLayouts.push_back({
+                    .components = {{.type = android::gralloc4::PlaneLayoutComponentType_Y,
+                                    .offsetInBits = 0,
+                                    .sizeInBits = 8}},
+                    .offsetInBytes = 0,
+                    .sampleIncrementInBits = 8,
+                    .strideInBytes = yStride,
+                    .widthInSamples = static_cast<int64_t>(hnd->width),
+                    .heightInSamples = static_cast<int64_t>(hnd->height),
+                    .totalSizeInBytes = ySize,
+                    .horizontalSubsampling = 1,
+                    .verticalSubsampling = 1,
+            });
+            planeLayouts.push_back({
+                    .components = {{.type = android::gralloc4::PlaneLayoutComponentType_CR,
+                                    .offsetInBits = 0,
+                                    .sizeInBits = 8},
+                                   {.type = android::gralloc4::PlaneLayoutComponentType_CB,
+                                    .offsetInBits = 8,
+                                    .sizeInBits = 8}},
+                    .offsetInBytes = ySize,
+                    .sampleIncrementInBits = 16,
+                    .strideInBytes = cStride,
+                    .widthInSamples = static_cast<int64_t>(DIV_ROUND_UP(hnd->width, 2)),
+                    .heightInSamples = chromaRows,
+                    .totalSizeInBytes = chromaSize,
+                    .horizontalSubsampling = 2,
+                    .verticalSubsampling = 2,
+            });
+            return provide(planeLayouts);
+        }
         getPlaneLayouts(gralloc_gm_android_format_to_gbm_format(hnd->format), &planeLayouts);
 
         for (size_t plane = 0; plane < planeLayouts.size(); plane++) {
