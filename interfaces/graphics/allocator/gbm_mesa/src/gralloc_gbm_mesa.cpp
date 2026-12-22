@@ -380,6 +380,10 @@ bool gralloc_gm_get_p010_backing_size(uint32_t android_format, uint32_t width, u
                                       uint32_t *backing_width, uint32_t *backing_height) {
     if (!gralloc_gm_use_ycbcr_p010_linear() || android_format != HAL_PIXEL_FORMAT_YCBCR_P010)
         return false;
+    if (width > (UINT32_MAX - 255u) / 2u ||
+        static_cast<uint64_t>(height) * 3u > static_cast<uint64_t>(UINT32_MAX) * 2u) {
+        return false;
+    }
 
     /* Each 8-bit R8 row holds 16-bit P010 samples; 2 bytes per pixel and 1.5 rows.
      * Align the row stride to 256 bytes for P010 consumers that require it. */
@@ -414,33 +418,41 @@ static int gralloc_create_shared_metadata_fd(void) {
     }
 
     const size_t meta_size = gralloc_shared_metadata_size();
-    if (ftruncate(meta_fd, static_cast<off_t>(meta_size)) != 0) {
+    int ret;
+    do {
+        ret = ftruncate(meta_fd, static_cast<off_t>(meta_size));
+    } while (ret != 0 && errno == EINTR);
+    if (ret != 0) {
         log_e("Failed to size metadata memfd to %zu bytes: %s", meta_size, strerror(errno));
         close(meta_fd);
         return -1;
     }
 
-    void* ptr = mmap(nullptr, meta_size, PROT_READ | PROT_WRITE, MAP_SHARED, meta_fd, 0);
-    if (ptr == MAP_FAILED) {
-        log_e("Failed to map metadata memfd: %s", strerror(errno));
-        close(meta_fd);
-        return -1;
+    gralloc_shared_metadata meta = {};
+    meta.magic = GRALLOC_SHARED_METADATA_MAGIC;
+    meta.version = GRALLOC_SHARED_METADATA_VERSION;
+    meta.dataspace = 0u;  /* Dataspace::UNKNOWN */
+    meta.blend_mode = 1u; /* BlendMode::NONE */
+    size_t offset = 0;
+    while (offset < sizeof(meta)) {
+        ssize_t written;
+        do {
+            written = pwrite(meta_fd, reinterpret_cast<const char*>(&meta) + offset,
+                             sizeof(meta) - offset, static_cast<off_t>(offset));
+        } while (written < 0 && errno == EINTR);
+        if (written <= 0) {
+            log_e("Failed to initialize metadata memfd: %s",
+                  written < 0 ? strerror(errno) : "short write");
+            close(meta_fd);
+            return -1;
+        }
+        offset += static_cast<size_t>(written);
     }
 
-    memset(ptr, 0, meta_size);
-    auto* meta = static_cast<gralloc_shared_metadata*>(ptr);
-    meta->magic = GRALLOC_SHARED_METADATA_MAGIC;
-    meta->version = GRALLOC_SHARED_METADATA_VERSION;
-    meta->dataspace = 0u;  /* Dataspace::UNKNOWN */
-    meta->blend_mode = 1u; /* BlendMode::NONE */
-
-    if (munmap(ptr, meta_size) != 0) {
-        log_e("Failed to unmap metadata memfd: %s", strerror(errno));
-        close(meta_fd);
-        return -1;
-    }
-
-    if (fcntl(meta_fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) != 0) {
+    do {
+        ret = fcntl(meta_fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL);
+    } while (ret != 0 && errno == EINTR);
+    if (ret != 0) {
         log_e("Failed to seal metadata memfd: %s", strerror(errno));
         close(meta_fd);
         return -1;
@@ -455,7 +467,7 @@ int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_st
     size_t num_fds;
     size_t num_ints;
     struct gbm_bo *bo = nullptr;
-    struct gbm_device *dev;
+    struct gbm_device* dev = nullptr;
     native_handle_t *_handle = nullptr;
     gralloc_handle_t *handle = nullptr;
 
@@ -465,9 +477,9 @@ int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_st
     }
 
     ret = gralloc_gbm_device_create(_gbm_dev_fd, &dev);
-    if (!dev) {
+    if (ret || !dev) {
         log_e("Invalid GBM device, abort.");
-        return ret;
+        return ret ? ret : -EINVAL;
     }
 
     // TODO: Does Android using GBM format directly?
@@ -970,8 +982,8 @@ int gralloc_gm_buffer_import(buffer_handle_t buffer_handle) {
 int gralloc_gm_buffer_free(buffer_handle_t handle) {
     auto hnd = gralloc_handle(handle);
     if (!hnd) {
-        log_e("Failed to convert buffer_handle_t to gralloc_handle_t, err=%d", -errno);
-        return -errno;
+        log_e("Failed to convert buffer_handle_t to gralloc_handle_t");
+        return -EINVAL;
     }
 
     struct gbm_bo *bo = nullptr;
