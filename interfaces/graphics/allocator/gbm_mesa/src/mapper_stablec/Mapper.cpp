@@ -21,8 +21,16 @@
 #include <android/hardware/graphics/mapper/utils/IMapperMetadataTypes.h>
 #include <android/hardware/graphics/mapper/utils/IMapperProvider.h>
 #include <cutils/native_handle.h>
+#include <fcntl.h>
 #include <gralloctypes/Gralloc4.h>
+#include <hardware/gralloc.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <cstring>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 
 #include "gralloc_gbm_mesa.h"
@@ -66,28 +74,227 @@ int getPlaneLayouts(uint32_t gbmFormat, std::vector<PlaneLayout>* outPlaneLayout
 
 // Immortal singleton map/mutex: __cxa_finalize() must not destroy these
 // while a detached Binder thread is still freeing a buffer.
-static auto& gralloc_metadata_prime_fd_map =
-        *new std::unordered_map<int, struct gralloc_metadata *>();
+static auto& gralloc_metadata_map =
+        *new std::unordered_map<const native_handle_t*, std::shared_ptr<gralloc_shared_metadata>>();
 static auto& gralloc_metadata_mutex = *new std::mutex();
+static auto& hdr_io_mutex = *new std::mutex();
 
-// Use the existing metadata or create it if it doesn't exist.
-static int createMetadata(gralloc_handle_t *handle, struct gralloc_metadata **outMetadata) {
-    std::lock_guard<std::mutex> lock(gralloc_metadata_mutex);
-    auto it = gralloc_metadata_prime_fd_map.find(handle->prime_fd);
-    gralloc_metadata_t *md = (it != gralloc_metadata_prime_fd_map.end()) ? it->second : nullptr;
-    if (!md) {
-        log_d("Could not found metadata for handle (fd=%d), create new one.", handle->prime_fd);
-        md = new gralloc_metadata {
-            .prime_fd = handle->prime_fd,
-            .blend_mode = BlendMode::NONE,
-            .dataspace = Dataspace::UNKNOWN,
-            .cta861_3 = {},
-            .smpte2086 = {},
-        };
-        gralloc_metadata_prime_fd_map[handle->prime_fd] = md;
+static gralloc_handle_t* validateHandle(const native_handle_t* buffer) {
+    if (!buffer || buffer->numFds != GRALLOC_HANDLE_NUM_FDS ||
+        buffer->numInts != GRALLOC_HANDLE_NUM_INTS) {
+        return nullptr;
     }
-    *outMetadata = md;
-    return 0;
+    gralloc_handle_t* hnd = gralloc_handle(buffer);
+    if (hnd->magic != GRALLOC_HANDLE_MAGIC || hnd->version != GRALLOC_HANDLE_VERSION ||
+        hnd->metadata_fd < 0) {
+        return nullptr;
+    }
+    return hnd;
+}
+
+static std::shared_ptr<gralloc_shared_metadata> mapSharedMetadata(int metadata_fd) {
+    if (metadata_fd < 0) {
+        log_e("Invalid metadata fd %d", metadata_fd);
+        return nullptr;
+    }
+
+    const size_t metadata_size = gralloc_shared_metadata_size();
+    struct stat st = {};
+    if (fstat(metadata_fd, &st) != 0) {
+        log_e("fstat(metadata_fd=%d) failed: %s", metadata_fd, strerror(errno));
+        return nullptr;
+    }
+    if (st.st_size < static_cast<off_t>(metadata_size)) {
+        log_e("Metadata fd %d is too small: %lld < %zu", metadata_fd,
+              static_cast<long long>(st.st_size), metadata_size);
+        return nullptr;
+    }
+
+    int seals = fcntl(metadata_fd, F_GET_SEALS);
+    if (seals < 0 || (seals & (F_SEAL_SHRINK | F_SEAL_GROW)) !=
+                             (F_SEAL_SHRINK | F_SEAL_GROW)) {
+        log_e("Metadata fd %d is not sealed for size (seals=%d): %s", metadata_fd, seals,
+              seals < 0 ? strerror(errno) : "missing shrink/grow seals");
+        return nullptr;
+    }
+
+    void* ptr = mmap(nullptr, metadata_size, PROT_READ | PROT_WRITE, MAP_SHARED, metadata_fd, 0);
+    if (ptr == MAP_FAILED) {
+        log_e("mmap(metadata_fd=%d) failed: %s", metadata_fd, strerror(errno));
+        return nullptr;
+    }
+
+    auto* metadata = static_cast<gralloc_shared_metadata*>(ptr);
+    if (__atomic_load_n(&metadata->magic, __ATOMIC_ACQUIRE) != GRALLOC_SHARED_METADATA_MAGIC ||
+        __atomic_load_n(&metadata->version, __ATOMIC_RELAXED) !=
+                GRALLOC_SHARED_METADATA_VERSION) {
+        log_e("Bad metadata header on fd %d (magic=0x%08x version=%u)", metadata_fd,
+              __atomic_load_n(&metadata->magic, __ATOMIC_RELAXED),
+              __atomic_load_n(&metadata->version, __ATOMIC_RELAXED));
+        munmap(ptr, metadata_size);
+        return nullptr;
+    }
+
+    return std::shared_ptr<gralloc_shared_metadata>(
+            metadata, [metadata_size](gralloc_shared_metadata* p) {
+                if (p) munmap(p, metadata_size);
+            });
+}
+
+static std::shared_ptr<gralloc_shared_metadata> getSharedMetadata(buffer_handle_t buffer) {
+    {
+        std::lock_guard<std::mutex> lock(gralloc_metadata_mutex);
+        auto it = gralloc_metadata_map.find(buffer);
+        if (it != gralloc_metadata_map.end()) {
+            return it->second;
+        }
+    }
+
+    gralloc_handle_t* hnd = validateHandle(buffer);
+    if (!hnd) {
+        return nullptr;
+    }
+    return mapSharedMetadata(hnd->metadata_fd);
+}
+
+static_assert(sizeof(float) == sizeof(uint32_t), "expected 32-bit float");
+static_assert(static_cast<uint32_t>(Dataspace::UNKNOWN) == 0u,
+              "unexpected Dataspace::UNKNOWN value");
+static_assert(static_cast<uint32_t>(BlendMode::NONE) == 1u,
+              "unexpected BlendMode::NONE value");
+
+static float bitsToFloat(uint32_t bits) {
+    float value;
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+static uint32_t floatToBits(float value) {
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+static bool lockSharedHdr(int metadata_fd) {
+    struct flock lock = {};
+    lock.l_type = F_WRLCK;
+    lock.l_whence = SEEK_SET;
+    while (fcntl(metadata_fd, F_SETLKW, &lock) < 0) {
+        if (errno == EINTR) {
+            continue;
+        }
+        log_e("Failed to lock shared HDR metadata: %s", strerror(errno));
+        return false;
+    }
+    return true;
+}
+
+static void unlockSharedHdr(int metadata_fd) {
+    struct flock lock = {};
+    lock.l_type = F_UNLCK;
+    lock.l_whence = SEEK_SET;
+    if (fcntl(metadata_fd, F_SETLK, &lock) < 0) {
+        log_e("Failed to unlock shared HDR metadata: %s", strerror(errno));
+    }
+}
+
+static bool writeSharedHdrWords(gralloc_shared_metadata* metadata, int metadata_fd,
+                                uint32_t valid_bit, uint32_t* data_words, const uint32_t* words,
+                                size_t word_count, bool valid) {
+    std::lock_guard<std::mutex> lock(hdr_io_mutex);
+    if (!lockSharedHdr(metadata_fd)) {
+        return false;
+    }
+    uint32_t valid_flags = __atomic_load_n(&metadata->valid_flags, __ATOMIC_RELAXED);
+    if (valid) {
+        valid_flags |= valid_bit;
+    } else {
+        valid_flags &= ~valid_bit;
+    }
+    __atomic_store_n(&metadata->valid_flags, valid_flags, __ATOMIC_RELAXED);
+    for (size_t i = 0; i < word_count; ++i) {
+        __atomic_store_n(&data_words[i], words[i], __ATOMIC_RELAXED);
+    }
+    unlockSharedHdr(metadata_fd);
+    return true;
+}
+
+static bool readSharedHdrWords(gralloc_shared_metadata* metadata, int metadata_fd,
+                               const uint32_t* data_words, uint32_t* out_words,
+                               size_t word_count, uint32_t valid_bit) {
+    std::lock_guard<std::mutex> lock(hdr_io_mutex);
+    if (!lockSharedHdr(metadata_fd)) {
+        return false;
+    }
+    uint32_t valid_flags = __atomic_load_n(&metadata->valid_flags, __ATOMIC_RELAXED);
+    for (size_t i = 0; i < word_count; ++i) {
+        out_words[i] = __atomic_load_n(&data_words[i], __ATOMIC_RELAXED);
+    }
+    unlockSharedHdr(metadata_fd);
+    return (valid_flags & valid_bit) != 0;
+}
+
+static bool writeSmpte2086(gralloc_shared_metadata* metadata, int metadata_fd,
+                           const std::optional<Smpte2086>& value) {
+    uint32_t words[10] = {};
+    if (value.has_value()) {
+        const Smpte2086& v = *value;
+        words[0] = floatToBits(v.primaryRed.x);
+        words[1] = floatToBits(v.primaryRed.y);
+        words[2] = floatToBits(v.primaryGreen.x);
+        words[3] = floatToBits(v.primaryGreen.y);
+        words[4] = floatToBits(v.primaryBlue.x);
+        words[5] = floatToBits(v.primaryBlue.y);
+        words[6] = floatToBits(v.whitePoint.x);
+        words[7] = floatToBits(v.whitePoint.y);
+        words[8] = floatToBits(v.maxLuminance);
+        words[9] = floatToBits(v.minLuminance);
+    }
+    return writeSharedHdrWords(metadata, metadata_fd, GRALLOC_META_VALID_SMPTE2086,
+                               metadata->smpte2086_bits, words, 10, value.has_value());
+}
+
+static std::optional<Smpte2086> readSmpte2086(gralloc_shared_metadata* metadata, int metadata_fd) {
+    uint32_t words[10] = {};
+    if (!readSharedHdrWords(metadata, metadata_fd, metadata->smpte2086_bits, words, 10,
+                            GRALLOC_META_VALID_SMPTE2086)) {
+        return std::nullopt;
+    }
+    Smpte2086 v{};
+    v.primaryRed.x = bitsToFloat(words[0]);
+    v.primaryRed.y = bitsToFloat(words[1]);
+    v.primaryGreen.x = bitsToFloat(words[2]);
+    v.primaryGreen.y = bitsToFloat(words[3]);
+    v.primaryBlue.x = bitsToFloat(words[4]);
+    v.primaryBlue.y = bitsToFloat(words[5]);
+    v.whitePoint.x = bitsToFloat(words[6]);
+    v.whitePoint.y = bitsToFloat(words[7]);
+    v.maxLuminance = bitsToFloat(words[8]);
+    v.minLuminance = bitsToFloat(words[9]);
+    return v;
+}
+
+static bool writeCta861_3(gralloc_shared_metadata* metadata, int metadata_fd,
+                          const std::optional<Cta861_3>& value) {
+    uint32_t words[2] = {};
+    if (value.has_value()) {
+        words[0] = floatToBits(value->maxContentLightLevel);
+        words[1] = floatToBits(value->maxFrameAverageLightLevel);
+    }
+    return writeSharedHdrWords(metadata, metadata_fd, GRALLOC_META_VALID_CTA861_3,
+                               metadata->cta861_3_bits, words, 2, value.has_value());
+}
+
+static std::optional<Cta861_3> readCta861_3(gralloc_shared_metadata* metadata, int metadata_fd) {
+    uint32_t words[2] = {};
+    if (!readSharedHdrWords(metadata, metadata_fd, metadata->cta861_3_bits, words, 2,
+                            GRALLOC_META_VALID_CTA861_3)) {
+        return std::nullopt;
+    }
+    Cta861_3 v{};
+    v.maxContentLightLevel = bitsToFloat(words[0]);
+    v.maxFrameAverageLightLevel = bitsToFloat(words[1]);
+    return v;
 }
 
 class GbmMesaMapperV5 final : public vendor::mapper::IMapperV5Impl {
@@ -176,7 +383,7 @@ AIMapper_Error GbmMesaMapperV5::importBuffer(
         buffer_handle_t _Nullable* _Nonnull outBufferHandle) {
     REQUIRE_DRIVER()
 
-    if (!bufferHandle || bufferHandle->numFds == 0) {
+    if (!validateHandle(bufferHandle)) {
         log_e("Failed to importBuffer. Bad handle.");
         return AIMAPPER_ERROR_BAD_BUFFER;
     }
@@ -187,14 +394,29 @@ AIMapper_Error GbmMesaMapperV5::importBuffer(
         return AIMAPPER_ERROR_NO_RESOURCES;
     }
 
+    gralloc_handle_t* importedHandle = gralloc_handle(importedBufferHandle);
+    auto metadata = mapSharedMetadata(importedHandle->metadata_fd);
+    if (!metadata) {
+        log_e("Failed to importBuffer. Shared metadata is invalid.");
+        native_handle_close(importedBufferHandle);
+        native_handle_delete(importedBufferHandle);
+        return AIMAPPER_ERROR_BAD_BUFFER;
+    }
+
     // Import buffer into GBM
     log_i("Importing buffer to GBM...");
     int ret = gralloc_gm_buffer_import(importedBufferHandle);
     if (ret) {
         log_i("do gralloc_gm_buffer_import failed, ret=%d", ret);
+        metadata.reset();
         native_handle_close(importedBufferHandle);
         native_handle_delete(importedBufferHandle);
         return AIMAPPER_ERROR_NO_RESOURCES;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(gralloc_metadata_mutex);
+        gralloc_metadata_map[importedBufferHandle] = std::move(metadata);
     }
 
     *outBufferHandle = importedBufferHandle;
@@ -203,16 +425,19 @@ AIMapper_Error GbmMesaMapperV5::importBuffer(
 
 AIMapper_Error GbmMesaMapperV5::freeBuffer(buffer_handle_t _Nonnull buffer) {
     VALIDATE_DRIVER_AND_BUFFER_HANDLE(buffer)
-    gralloc_handle_t *hnd = gralloc_handle(buffer);
 
+    std::shared_ptr<gralloc_shared_metadata> metadata;
     {
         std::lock_guard<std::mutex> lock(gralloc_metadata_mutex);
-        auto it_meta = gralloc_metadata_prime_fd_map.find(hnd->prime_fd);
-        if (it_meta != gralloc_metadata_prime_fd_map.end()) {
-            delete it_meta->second;
-            gralloc_metadata_prime_fd_map.erase(it_meta);
+        auto it_meta = gralloc_metadata_map.find(buffer);
+        if (it_meta != gralloc_metadata_map.end()) {
+            metadata = std::move(it_meta->second);
+            gralloc_metadata_map.erase(it_meta);
         }
     }
+    // Drop the map lock before unmapping metadata and destroying the BO.
+    metadata.reset();
+
     int ret = gralloc_gm_buffer_free(buffer);
     if (ret) {
         return AIMAPPER_ERROR_BAD_BUFFER;
@@ -297,8 +522,7 @@ int32_t GbmMesaMapperV5::getStandardMetadata(buffer_handle_t _Nonnull bufferHand
     REQUIRE_DRIVER()
     VALIDATE_BUFFER_HANDLE(bufferHandle)
 
-    gralloc_handle_t* handle = gralloc_handle(bufferHandle);
-    if (!handle) {
+    if (!validateHandle(bufferHandle)) {
         log_e("Failed to get gralloc handle");
         return AIMAPPER_ERROR_BAD_BUFFER;
     }
@@ -315,12 +539,8 @@ template <typename F, StandardMetadataType metadataType>
 int32_t GbmMesaMapperV5::getStandardMetadata(buffer_handle_t handle, F&& provide,
                                                  StandardMetadata<metadataType>) {
     gralloc_handle_t *hnd = gralloc_handle(handle);
-    gralloc_metadata_t *metadata = nullptr;
 
     if (!hnd) return AIMAPPER_ERROR_BAD_BUFFER;
-    
-    createMetadata(hnd, &metadata);
-    if (!metadata) return AIMAPPER_ERROR_NO_RESOURCES;
 
     if constexpr (metadataType == StandardMetadataType::BUFFER_ID) {
         return provide(reinterpret_cast<uint64_t>(handle));
@@ -510,16 +730,26 @@ int32_t GbmMesaMapperV5::getStandardMetadata(buffer_handle_t handle, F&& provide
         return provide(crops);
     }
     if constexpr (metadataType == StandardMetadataType::DATASPACE) {
-        return provide(metadata->dataspace);
+        auto metadata = getSharedMetadata(handle);
+        if (!metadata) return AIMAPPER_ERROR_BAD_BUFFER;
+        uint32_t raw = __atomic_load_n(&metadata->dataspace, __ATOMIC_ACQUIRE);
+        return provide(static_cast<Dataspace>(raw));
     }
     if constexpr (metadataType == StandardMetadataType::BLEND_MODE) {
-        return provide(metadata->blend_mode);
+        auto metadata = getSharedMetadata(handle);
+        if (!metadata) return AIMAPPER_ERROR_BAD_BUFFER;
+        uint32_t raw = __atomic_load_n(&metadata->blend_mode, __ATOMIC_ACQUIRE);
+        return provide(static_cast<BlendMode>(raw));
     }
     if constexpr (metadataType == StandardMetadataType::SMPTE2086) {
-        return provide(metadata->smpte2086);
+        auto metadata = getSharedMetadata(handle);
+        if (!metadata) return AIMAPPER_ERROR_BAD_BUFFER;
+        return provide(readSmpte2086(metadata.get(), hnd->metadata_fd));
     }
     if constexpr (metadataType == StandardMetadataType::CTA861_3) {
-        return provide(metadata->cta861_3);
+        auto metadata = getSharedMetadata(handle);
+        if (!metadata) return AIMAPPER_ERROR_BAD_BUFFER;
+        return provide(readCta861_3(metadata.get(), hnd->metadata_fd));
     }
     if constexpr (metadataType == StandardMetadataType::STRIDE) {
         // This stride should be the same value of AllocationResult of Allocator.
@@ -555,17 +785,11 @@ AIMapper_Error GbmMesaMapperV5::setStandardMetadata(buffer_handle_t _Nonnull buf
     REQUIRE_DRIVER()
     VALIDATE_BUFFER_HANDLE(buffer)
 
-    gralloc_handle_t* handle = gralloc_handle(buffer);
-    if (!handle) {
+    if (!validateHandle(buffer)) {
         log_e("Failed to get gralloc handle");
         return AIMAPPER_ERROR_BAD_BUFFER;
     }
-
-    gralloc_metadata_t* grallocMetadata = nullptr;
-    if (createMetadata(handle, &grallocMetadata) != 0 || !grallocMetadata) {
-        log_e("Failed to create or retrieve metadata for buffer (fd=%d)", handle->prime_fd);
-        return AIMAPPER_ERROR_NO_RESOURCES;
-    }
+    gralloc_handle_t* handle = gralloc_handle(buffer);
 
     StandardMetadataType metadataTypeEnum = static_cast<StandardMetadataType>(standardMetadataType);
     std::string metadataTypeName = toString(metadataTypeEnum);
@@ -573,21 +797,31 @@ AIMapper_Error GbmMesaMapperV5::setStandardMetadata(buffer_handle_t _Nonnull buf
 
     auto apply = [&]<StandardMetadataType T>(auto&& value) -> AIMapper_Error {
         if constexpr (T == StandardMetadataType::DATASPACE) {
-            grallocMetadata->dataspace = static_cast<Dataspace>(value);
-            log_d("Set dataspace to %d for handle (fd = %d)",
-                  static_cast<int>(grallocMetadata->dataspace), handle->prime_fd);
+            auto metadata = getSharedMetadata(buffer);
+            if (!metadata) return AIMAPPER_ERROR_BAD_BUFFER;
+            __atomic_store_n(&metadata->dataspace, static_cast<uint32_t>(value), __ATOMIC_RELEASE);
+            log_d("Set dataspace to %d for handle (fd = %d)", static_cast<int>(value),
+                  handle->prime_fd);
             return AIMAPPER_ERROR_NONE;
         } else if constexpr (T == StandardMetadataType::BLEND_MODE) {
-            grallocMetadata->blend_mode = static_cast<BlendMode>(value);
-            log_d("Set blend_mode to %d for handle (fd = %d)",
-                  static_cast<int>(grallocMetadata->blend_mode), handle->prime_fd);
+            auto metadata = getSharedMetadata(buffer);
+            if (!metadata) return AIMAPPER_ERROR_BAD_BUFFER;
+            __atomic_store_n(&metadata->blend_mode, static_cast<uint32_t>(value), __ATOMIC_RELEASE);
+            log_d("Set blend_mode to %d for handle (fd = %d)", static_cast<int>(value),
+                  handle->prime_fd);
             return AIMAPPER_ERROR_NONE;
         } else if constexpr (T == StandardMetadataType::SMPTE2086) {
-            grallocMetadata->smpte2086 = value.value_or(Smpte2086{});
-            return AIMAPPER_ERROR_NONE;
+            auto metadata = getSharedMetadata(buffer);
+            if (!metadata) return AIMAPPER_ERROR_BAD_BUFFER;
+            return writeSmpte2086(metadata.get(), handle->metadata_fd, value)
+                           ? AIMAPPER_ERROR_NONE
+                           : AIMAPPER_ERROR_NO_RESOURCES;
         } else if constexpr (T == StandardMetadataType::CTA861_3) {
-            grallocMetadata->cta861_3 = value.value_or(Cta861_3{});
-            return AIMAPPER_ERROR_NONE;
+            auto metadata = getSharedMetadata(buffer);
+            if (!metadata) return AIMAPPER_ERROR_BAD_BUFFER;
+            return writeCta861_3(metadata.get(), handle->metadata_fd, value)
+                           ? AIMAPPER_ERROR_NONE
+                           : AIMAPPER_ERROR_NO_RESOURCES;
         } else if constexpr (T == StandardMetadataType::BUFFER_ID ||
                              T == StandardMetadataType::NAME ||
                              T == StandardMetadataType::WIDTH ||
@@ -617,7 +851,7 @@ constexpr AIMapper_MetadataTypeDescription describeStandard(StandardMetadataType
 AIMapper_Error GbmMesaMapperV5::listSupportedMetadataTypes(
         const AIMapper_MetadataTypeDescription* _Nullable* _Nonnull outDescriptionList,
         size_t* _Nonnull outNumberOfDescriptions) {
-    static constexpr std::array<AIMapper_MetadataTypeDescription, 10> sSupportedMetadataTypes{
+    static constexpr std::array<AIMapper_MetadataTypeDescription, 14> sSupportedMetadataTypes{
         describeStandard(StandardMetadataType::BUFFER_ID, true, false),
         describeStandard(StandardMetadataType::NAME, false, false),
         describeStandard(StandardMetadataType::WIDTH, true, false),
@@ -627,7 +861,11 @@ AIMapper_Error GbmMesaMapperV5::listSupportedMetadataTypes(
         describeStandard(StandardMetadataType::USAGE, true, false),
         describeStandard(StandardMetadataType::ALLOCATION_SIZE, true, false),
         describeStandard(StandardMetadataType::STRIDE, true, false),
-        describeStandard(StandardMetadataType::PROTECTED_CONTENT, false, false)
+        describeStandard(StandardMetadataType::PROTECTED_CONTENT, false, false),
+        describeStandard(StandardMetadataType::DATASPACE, true, true),
+        describeStandard(StandardMetadataType::BLEND_MODE, true, true),
+        describeStandard(StandardMetadataType::SMPTE2086, true, true),
+        describeStandard(StandardMetadataType::CTA861_3, true, true)
     };
     *outDescriptionList = sSupportedMetadataTypes.data();
     *outNumberOfDescriptions = sSupportedMetadataTypes.size();

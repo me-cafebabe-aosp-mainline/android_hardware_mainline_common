@@ -13,6 +13,40 @@
 #include <mesa/gbm.h>
 #include <mesa/gbm_backend_abi.h>
 
+#include <stddef.h>
+#include <unistd.h>
+
+#define GRALLOC_SHARED_METADATA_MAGIC 0x474d4d44u /* 'GMMD' */
+#define GRALLOC_SHARED_METADATA_VERSION 2u
+#define GRALLOC_SHARED_METADATA_MIN_SIZE 4096u
+
+#define GRALLOC_META_VALID_SMPTE2086 (1u << 0)
+#define GRALLOC_META_VALID_CTA861_3 (1u << 1)
+
+/*
+ * Shared per-buffer metadata page, carried by gralloc_handle_t::metadata_fd.
+ * The page is mapped read-write from a sealed memfd by every process.
+ * Dataspace and blend mode use atomics. The HDR fields are serialized with a
+ * POSIX record lock on the metadata fd, which the kernel releases if a process
+ * exits while holding it.
+ */
+struct gralloc_shared_metadata {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t dataspace;  /* atomic int32_t aidl Dataspace */
+    uint32_t blend_mode; /* atomic int32_t aidl BlendMode */
+    uint32_t valid_flags; /* GRALLOC_META_VALID_* */
+    uint32_t smpte2086_bits[10]; /* float bits: rx,ry,gx,gy,bx,by,wx,wy,maxLum,minLum */
+    uint32_t cta861_3_bits[2];   /* float bits: maxCll, maxFall */
+};
+
+static inline size_t gralloc_shared_metadata_size(void) {
+    long ps = sysconf(_SC_PAGESIZE);
+    return (ps > (long)GRALLOC_SHARED_METADATA_MIN_SIZE)
+               ? (size_t)ps
+               : GRALLOC_SHARED_METADATA_MIN_SIZE;
+}
+
 #define GRALLOC_DEFAULT_DEVICE_PROP "vendor.gralloc.device"
 #define GRALLOC_DEFAULT_DEVICE_PATH "/dev/dri/renderD128"
 // Allocate the buffers for scanout as linear, for a display on another device

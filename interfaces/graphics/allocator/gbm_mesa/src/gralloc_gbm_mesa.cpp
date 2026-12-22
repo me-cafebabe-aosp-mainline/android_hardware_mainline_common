@@ -18,7 +18,10 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/types.h>
 #include <syscall.h>
+#include <unistd.h>
 
 #include <mutex>
 #include <unordered_map>
@@ -400,6 +403,53 @@ bool gralloc_is_desc_support(const struct gralloc_buffer_desc* desc) {
     return desc->width <= max_texture_size && desc->height <= max_texture_size;
 }
 
+static int gralloc_create_shared_metadata_fd(void) {
+    int meta_fd = memfd_create("gralloc_metadata",
+                               MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL);
+    if (meta_fd < 0 && errno == EINVAL) {
+        meta_fd = memfd_create("gralloc_metadata", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    }
+    if (meta_fd < 0) {
+        log_e("Failed to create metadata memfd: %s", strerror(errno));
+        return -1;
+    }
+
+    const size_t meta_size = gralloc_shared_metadata_size();
+    if (ftruncate(meta_fd, static_cast<off_t>(meta_size)) != 0) {
+        log_e("Failed to size metadata memfd to %zu bytes: %s", meta_size, strerror(errno));
+        close(meta_fd);
+        return -1;
+    }
+
+    void* ptr = mmap(nullptr, meta_size, PROT_READ | PROT_WRITE, MAP_SHARED, meta_fd, 0);
+    if (ptr == MAP_FAILED) {
+        log_e("Failed to map metadata memfd: %s", strerror(errno));
+        close(meta_fd);
+        return -1;
+    }
+
+    memset(ptr, 0, meta_size);
+    auto* meta = static_cast<gralloc_shared_metadata*>(ptr);
+    meta->magic = GRALLOC_SHARED_METADATA_MAGIC;
+    meta->version = GRALLOC_SHARED_METADATA_VERSION;
+    meta->dataspace = 0u;  /* Dataspace::UNKNOWN */
+    meta->blend_mode = 1u; /* BlendMode::NONE */
+
+    if (munmap(ptr, meta_size) != 0) {
+        log_e("Failed to unmap metadata memfd: %s", strerror(errno));
+        close(meta_fd);
+        return -1;
+    }
+
+    if (fcntl(meta_fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) != 0) {
+        log_e("Failed to seal metadata memfd: %s", strerror(errno));
+        close(meta_fd);
+        return -1;
+    }
+
+    return meta_fd;
+}
+
 int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_stride, native_handle_t **out_handle) {
     int ret = 0;
     size_t num_planes;
@@ -430,11 +480,13 @@ int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_st
     buffer_handle_t buffer_handle = _handle;
     if (!buffer_handle) {
         log_e("Failed to convert native_handle_t to buffer_handle_t, abort.");
+        native_handle_delete(_handle);
         return -EINVAL;
     }
     handle = gralloc_handle(buffer_handle);
     if (!handle) {
         log_e("Failed to create gralloc_handle_t from buffer_handle_t, abort.");
+        native_handle_delete(_handle);
         return -EINVAL;
     }
 
@@ -495,27 +547,59 @@ int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_st
     if (!bo) {
         log_e("Failed to create BO, size=%dx%d, fmt=%d, usage=%x",
               handle->width, handle->height, handle->format, flags);
+        if (handle->prime_fd >= 0) close(handle->prime_fd);
+        if (handle->metadata_fd >= 0) close(handle->metadata_fd);
         native_handle_delete(_handle);
         return -errno;
     }
 
     handle->prime_fd = gbm_priv_ops.gbm_bo_get_fd(bo);
-	handle->stride = gbm_priv_ops.gbm_bo_get_stride(bo);
+    if (handle->prime_fd < 0) {
+        int err = errno;
+        log_e("Failed to get prime fd from BO, size=%dx%d, fmt=%d, usage=%x",
+              handle->width, handle->height, handle->format, flags);
+        gbm_priv_ops.gbm_bo_destroy(bo);
+        native_handle_delete(_handle);
+        return -err;
+    }
+    handle->stride = gbm_priv_ops.gbm_bo_get_stride(bo);
 #ifdef GBM_BO_IMPORT_FD_MODIFIER
     handle->modifier = gbm_priv_ops.gbm_bo_get_modifier(bo);
 #endif
 
+    int metadata_fd = gralloc_create_shared_metadata_fd();
+    if (metadata_fd < 0) {
+        log_e("Failed to create shared metadata for allocated buffer");
+        close(handle->prime_fd);
+        handle->prime_fd = -1;
+        gbm_priv_ops.gbm_bo_destroy(bo);
+        native_handle_delete(_handle);
+        return -ENOMEM;
+    }
+    handle->metadata_fd = metadata_fd;
+
+    bool inserted = false;
     {
         std::lock_guard<std::mutex> lock(_gbm_bo_handle_map_mutex);
-        gbm_bo_handle_map.emplace(buffer_handle, bo);
+        inserted = gbm_bo_handle_map.emplace(buffer_handle, bo).second;
+    }
+    if (!inserted) {
+        log_e("Buffer handle already exists in BO map");
+        close(handle->metadata_fd);
+        close(handle->prime_fd);
+        handle->metadata_fd = -1;
+        handle->prime_fd = -1;
+        gbm_priv_ops.gbm_bo_destroy(bo);
+        native_handle_delete(_handle);
+        return -EINVAL;
     }
 
     /* The stride of a BLOB is its size, whatever the rows of its backing buffer. */
     *out_stride = is_blob ? handle->width : handle->stride;
     *out_handle = _handle;
 
-    log_v("allocated buffer: prime_fd=%d, width=%d, height=%d, handle->stride=%d, format=%d",
-        handle->prime_fd, handle->width, handle->height, handle->stride, format);
+    log_v("allocated buffer: prime_fd=%d, metadata_fd=%d, width=%d, height=%d, handle->stride=%d, format=%d",
+        handle->prime_fd, handle->metadata_fd, handle->width, handle->height, handle->stride, format);
 
     // Don't call gbm_device_destroy(dev) in gralloc_allocate().
     return 0;
