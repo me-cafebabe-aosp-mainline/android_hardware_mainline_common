@@ -797,7 +797,7 @@ std::vector<AudioProfile> DeviceInventory::ProfilesFromProbe(const Endpoint& end
     probed.caps = std::move(caps);
     const auto card = std::find_if(cards_.begin(), cards_.end(),
                                    [&probed](const auto& c) { return c.index == probed.card; });
-    if (card != cards_.end()) FilterEndpointCapabilities(*card, &probed);
+    if (card != cards_.end()) FilterEndpointCapabilities(properties_, *card, &probed);
     return alsa::ProfilesFromCapabilities(probed.caps, probed.is_input);
 }
 
