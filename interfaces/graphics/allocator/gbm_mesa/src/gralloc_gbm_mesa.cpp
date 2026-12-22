@@ -88,6 +88,11 @@ bool gralloc_gm_use_ycbcr_420_888_nv12() {
     return enabled;
 }
 
+bool gralloc_gm_use_ycbcr_p010_linear() {
+    static const bool enabled = property_get_bool(GRALLOC_YCBCR_P010_LINEAR_PROP, false);
+    return enabled;
+}
+
 uint32_t gralloc_gm_android_format_to_gbm_format(uint32_t android_format)
 {
     uint32_t fmt;
@@ -139,7 +144,7 @@ uint32_t gralloc_gm_android_format_to_gbm_format(uint32_t android_format)
         fmt = GBM_FORMAT_YUV420;
         break;
     case HAL_PIXEL_FORMAT_YCBCR_P010:
-        fmt = __gbm_fourcc_code('P', '0', '1', '0');
+        fmt = GBM_FORMAT_P010;
         break;
     /*
      * Choose GBM_FORMAT_R8 because <system/graphics.h> requires the buffers
@@ -195,7 +200,8 @@ unsigned int gralloc_gm_get_gbm_flags_from_android_usage(int usage, int android_
         flags |= GBM_BO_USE_LINEAR;
 
     if ((flags & GBM_BO_USE_SCANOUT) &&
-        !(gbm_format == GBM_FORMAT_XRGB8888 || gbm_format == GBM_FORMAT_XBGR8888)) {
+        !(gbm_format == GBM_FORMAT_XRGB8888 || gbm_format == GBM_FORMAT_XBGR8888 ||
+          (gralloc_gm_use_ycbcr_p010_linear() && gbm_format == GBM_FORMAT_P010))) {
         log_w("We added GBM_BO_USE_SCANOUT but using unsupported format (%d).\n" \
               "This may cause an issue if the flags has GBM_BO_USE_WRITE.", android_format);
     }
@@ -217,6 +223,14 @@ int gralloc_gm_get_bpp_from_gbm_format(int gbm_format) {
         case GBM_FORMAT_NV21:
         case GBM_FORMAT_YVU420:
             bpp = 12; break;
+        case GBM_FORMAT_P010:
+            if (gralloc_gm_use_ycbcr_p010_linear()) {
+                /* 16-bit containers at 4:2:0: 16 * 1.5 = 24 bits per pixel on average. */
+                bpp = 24;
+            } else {
+                bpp = 0;
+            }
+            break;
         case GBM_FORMAT_XRGB4444:
         case GBM_FORMAT_XBGR4444:
         case GBM_FORMAT_RGBX4444:
@@ -296,6 +310,11 @@ int gralloc_gm_get_bytes_per_pixel_from_android_format(int android_format) {
 }
 
 uint32_t gralloc_gm_android_caculate_pixel_stride(uint32_t android_format, uint32_t stride) {
+    // P010 stores one 16-bit luma sample per pixel; byte stride includes 2 bytes per luma sample.
+    // Keep the AIDL/Mapper pixel stride at width in pixels while PlaneLayout stride stays in bytes.
+    if (gralloc_gm_use_ycbcr_p010_linear() && android_format == HAL_PIXEL_FORMAT_YCBCR_P010) {
+        return DIV_ROUND_UP(stride, 2);
+    }
     int bytes_per_pixel = gralloc_gm_get_bytes_per_pixel_from_android_format(android_format);
     // TODO: Check the source of stride
     return DIV_ROUND_UP(stride, bytes_per_pixel);
@@ -351,6 +370,18 @@ bool gralloc_gm_get_yuv420_backing_size(uint32_t android_format, uint32_t width,
 
     /* The stride of the chroma planes is half of it, which is to be a multiple of 16. */
     *backing_width = ALIGN(width, 32);
+    *backing_height = height + DIV_ROUND_UP(height, 2);
+    return true;
+}
+
+bool gralloc_gm_get_p010_backing_size(uint32_t android_format, uint32_t width, uint32_t height,
+                                      uint32_t *backing_width, uint32_t *backing_height) {
+    if (!gralloc_gm_use_ycbcr_p010_linear() || android_format != HAL_PIXEL_FORMAT_YCBCR_P010)
+        return false;
+
+    /* Each 8-bit R8 row holds 16-bit P010 samples; 2 bytes per pixel and 1.5 rows.
+     * Align the row stride to 256 bytes for P010 consumers that require it. */
+    *backing_width = ALIGN(width * 2, 256);
     *backing_height = height + DIV_ROUND_UP(height, 2);
     return true;
 }
@@ -445,6 +476,16 @@ int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_st
             flags |= GBM_BO_USE_LINEAR;
         width = yuv_width;
         height = yuv_height;
+    }
+
+    /* A YCBCR_P010 is created as a single R8 buffer, see gralloc_gm_get_p010_backing_size(). */
+    uint32_t p010_width, p010_height;
+    if (gralloc_gm_get_p010_backing_size(handle->format, handle->width, handle->height,
+                                         &p010_width, &p010_height)) {
+        format = GBM_FORMAT_R8;
+        flags |= GBM_BO_USE_LINEAR;
+        width = p010_width;
+        height = p010_height;
     }
 
     log_v("trying to create BO, size=%dx%d, fmt(gbm)=%d, usage=%x",
@@ -637,6 +678,19 @@ int gralloc_gbm_bo_lock_ycbcr(buffer_handle_t handle,
         ycbcr->cstride = cstride;
         ycbcr->chroma_step = 2;
         break;
+    case HAL_PIXEL_FORMAT_YCBCR_P010:
+        if (!gralloc_gm_use_ycbcr_p010_linear()) {
+            log_e("Can not lock buffer, invalid format: 0x%x", hnd->format);
+            return -EINVAL;
+        }
+        ystride = cstride = hnd->stride;
+        ycbcr->y = addr;
+        ycbcr->cb = (unsigned char *)addr + ystride * hnd->height;
+        ycbcr->cr = (unsigned char *)addr + ystride * hnd->height + 2;
+        ycbcr->ystride = ystride;
+        ycbcr->cstride = cstride;
+        ycbcr->chroma_step = 4;
+        break;
     case HAL_PIXEL_FORMAT_YCrCb_420_SP:
         ystride = cstride = ALIGN(hnd->width, 16);
         ycbcr->y = addr;
@@ -763,6 +817,12 @@ int gralloc_gm_buffer_import(buffer_handle_t buffer_handle) {
     }
     if (gralloc_gm_get_yuv420_backing_size(handle->format, handle->width, handle->height,
                                            &blob_width, &blob_height)) {
+        data.format = GBM_FORMAT_R8;
+        data.width = blob_width;
+        data.height = blob_height;
+    }
+    if (gralloc_gm_get_p010_backing_size(handle->format, handle->width, handle->height,
+                                         &blob_width, &blob_height)) {
         data.format = GBM_FORMAT_R8;
         data.width = blob_width;
         data.height = blob_height;
