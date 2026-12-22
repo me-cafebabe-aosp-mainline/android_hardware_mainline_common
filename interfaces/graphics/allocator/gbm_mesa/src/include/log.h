@@ -51,19 +51,21 @@ inline void __log(const int level, const char *format, va_list va) {
     __flush_redirected_outputs();
 }
 
-#define log_v(format, ...) do { \
-    if (__android_log_is_loggable(ANDROID_LOG_VERBOSE, LOG_TAG, ANDROID_LOG_INFO)) { \
-        __android_log_print(ANDROID_LOG_VERBOSE, LOG_TAG, format, ##__VA_ARGS__); \
-        __flush_redirected_outputs(); \
-    } \
-} while (0)
+#define log_v(format, ...)                                                               \
+    do {                                                                                 \
+        if (__android_log_is_loggable(ANDROID_LOG_VERBOSE, LOG_TAG, ANDROID_LOG_INFO)) { \
+            __android_log_print(ANDROID_LOG_VERBOSE, LOG_TAG, format, ##__VA_ARGS__);    \
+            __flush_redirected_outputs();                                                \
+        }                                                                                \
+    } while (0)
 
-#define log_d(format, ...) do { \
-    if (__android_log_is_loggable(ANDROID_LOG_DEBUG, LOG_TAG, ANDROID_LOG_INFO)) { \
-        __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, format, ##__VA_ARGS__); \
-        __flush_redirected_outputs(); \
-    } \
-} while (0)
+#define log_d(format, ...)                                                             \
+    do {                                                                               \
+        if (__android_log_is_loggable(ANDROID_LOG_DEBUG, LOG_TAG, ANDROID_LOG_INFO)) { \
+            __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, format, ##__VA_ARGS__);    \
+            __flush_redirected_outputs();                                              \
+        }                                                                              \
+    } while (0)
 
 inline void log_i(const char *format, ...) {
     va_list va;

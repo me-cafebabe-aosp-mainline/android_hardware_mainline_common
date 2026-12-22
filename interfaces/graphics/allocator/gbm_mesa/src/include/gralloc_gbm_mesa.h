@@ -33,18 +33,17 @@
 struct gralloc_shared_metadata {
     uint32_t magic;
     uint32_t version;
-    uint32_t dataspace;  /* atomic int32_t aidl Dataspace */
-    uint32_t blend_mode; /* atomic int32_t aidl BlendMode */
-    uint32_t valid_flags; /* GRALLOC_META_VALID_* */
+    uint32_t dataspace;          /* atomic int32_t aidl Dataspace */
+    uint32_t blend_mode;         /* atomic int32_t aidl BlendMode */
+    uint32_t valid_flags;        /* GRALLOC_META_VALID_* */
     uint32_t smpte2086_bits[10]; /* float bits: rx,ry,gx,gy,bx,by,wx,wy,maxLum,minLum */
     uint32_t cta861_3_bits[2];   /* float bits: maxCll, maxFall */
 };
 
 static inline size_t gralloc_shared_metadata_size(void) {
     long ps = sysconf(_SC_PAGESIZE);
-    return (ps > (long)GRALLOC_SHARED_METADATA_MIN_SIZE)
-               ? (size_t)ps
-               : GRALLOC_SHARED_METADATA_MIN_SIZE;
+    return (ps > (long)GRALLOC_SHARED_METADATA_MIN_SIZE) ? (size_t)ps
+                                                         : GRALLOC_SHARED_METADATA_MIN_SIZE;
 }
 
 #define GRALLOC_DEFAULT_DEVICE_PROP "vendor.gralloc.device"
@@ -137,7 +136,7 @@ bool gralloc_gm_get_yuv420_backing_size(uint32_t android_format, uint32_t width,
  * disabled.
  */
 bool gralloc_gm_get_p010_backing_size(uint32_t android_format, uint32_t width, uint32_t height,
-                                      uint32_t *backing_width, uint32_t *backing_height);
+                                      uint32_t* backing_width, uint32_t* backing_height);
 inline static int gralloc_get_max_texture_2d_size() {
     // Only VirGL has the max size (witdh and height) limit of texture. 
     return UINT32_MAX;

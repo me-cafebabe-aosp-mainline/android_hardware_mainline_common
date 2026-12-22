@@ -38,8 +38,7 @@
 // gbm_bo_handle_map. These are immortal singletons: __cxa_finalize() must
 // never destroy them while a detached Binder thread is still freeing a
 // buffer.
-static auto& gbm_bo_handle_map =
-        *new std::unordered_map<buffer_handle_t, struct gbm_bo *>();
+static auto& gbm_bo_handle_map = *new std::unordered_map<buffer_handle_t, struct gbm_bo*>();
 static auto& _gbm_bo_handle_map_mutex = *new std::mutex();
 static auto& _gbm_dev_mutex = *new std::mutex();
 
@@ -404,8 +403,8 @@ bool gralloc_is_desc_support(const struct gralloc_buffer_desc* desc) {
 }
 
 static int gralloc_create_shared_metadata_fd(void) {
-    int meta_fd = memfd_create("gralloc_metadata",
-                               MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL);
+    int meta_fd =
+            memfd_create("gralloc_metadata", MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL);
     if (meta_fd < 0 && errno == EINVAL) {
         meta_fd = memfd_create("gralloc_metadata", MFD_CLOEXEC | MFD_ALLOW_SEALING);
     }
@@ -524,16 +523,15 @@ int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_st
     if (gralloc_gm_get_yuv420_backing_size(handle->format, handle->width, handle->height,
                                            &yuv_width, &yuv_height)) {
         format = GBM_FORMAT_R8;
-        if (gralloc_gm_use_ycbcr_420_888_nv12())
-            flags |= GBM_BO_USE_LINEAR;
+        if (gralloc_gm_use_ycbcr_420_888_nv12()) flags |= GBM_BO_USE_LINEAR;
         width = yuv_width;
         height = yuv_height;
     }
 
     /* A YCBCR_P010 is created as a single R8 buffer, see gralloc_gm_get_p010_backing_size(). */
     uint32_t p010_width, p010_height;
-    if (gralloc_gm_get_p010_backing_size(handle->format, handle->width, handle->height,
-                                         &p010_width, &p010_height)) {
+    if (gralloc_gm_get_p010_backing_size(handle->format, handle->width, handle->height, &p010_width,
+                                         &p010_height)) {
         format = GBM_FORMAT_R8;
         flags |= GBM_BO_USE_LINEAR;
         width = p010_width;
@@ -557,8 +555,8 @@ int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_st
     handle->prime_fd = gbm_priv_ops.gbm_bo_get_fd(bo);
     if (handle->prime_fd < 0) {
         int err = errno;
-        log_e("Failed to get prime fd from BO, size=%dx%d, fmt=%d, usage=%x",
-              handle->width, handle->height, handle->format, flags);
+        log_e("Failed to get prime fd from BO, size=%dx%d, fmt=%d, usage=%x", handle->width,
+              handle->height, handle->format, flags);
         gbm_priv_ops.gbm_bo_destroy(bo);
         native_handle_delete(_handle);
         return err ? -err : -ENOMEM;
@@ -599,8 +597,10 @@ int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_st
     *out_stride = is_blob ? handle->width : handle->stride;
     *out_handle = _handle;
 
-    log_v("allocated buffer: prime_fd=%d, metadata_fd=%d, width=%d, height=%d, handle->stride=%d, format=%d",
-        handle->prime_fd, handle->metadata_fd, handle->width, handle->height, handle->stride, format);
+    log_v("allocated buffer: prime_fd=%d, metadata_fd=%d, width=%d, height=%d, handle->stride=%d, "
+          "format=%d",
+          handle->prime_fd, handle->metadata_fd, handle->width, handle->height, handle->stride,
+          format);
 
     // Don't call gbm_device_destroy(dev) in gralloc_allocate().
     return 0;
@@ -906,8 +906,8 @@ int gralloc_gm_buffer_import(buffer_handle_t buffer_handle) {
         data.width = blob_width;
         data.height = blob_height;
     }
-    if (gralloc_gm_get_p010_backing_size(handle->format, handle->width, handle->height,
-                                         &blob_width, &blob_height)) {
+    if (gralloc_gm_get_p010_backing_size(handle->format, handle->width, handle->height, &blob_width,
+                                         &blob_height)) {
         data.format = GBM_FORMAT_R8;
         data.width = blob_width;
         data.height = blob_height;

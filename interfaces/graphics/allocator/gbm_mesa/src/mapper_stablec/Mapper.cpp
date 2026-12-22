@@ -111,8 +111,7 @@ static std::shared_ptr<gralloc_shared_metadata> mapSharedMetadata(int metadata_f
     }
 
     int seals = fcntl(metadata_fd, F_GET_SEALS);
-    if (seals < 0 || (seals & (F_SEAL_SHRINK | F_SEAL_GROW)) !=
-                             (F_SEAL_SHRINK | F_SEAL_GROW)) {
+    if (seals < 0 || (seals & (F_SEAL_SHRINK | F_SEAL_GROW)) != (F_SEAL_SHRINK | F_SEAL_GROW)) {
         log_e("Metadata fd %d is not sealed for size (seals=%d): %s", metadata_fd, seals,
               seals < 0 ? strerror(errno) : "missing shrink/grow seals");
         return nullptr;
@@ -126,8 +125,7 @@ static std::shared_ptr<gralloc_shared_metadata> mapSharedMetadata(int metadata_f
 
     auto* metadata = static_cast<gralloc_shared_metadata*>(ptr);
     if (__atomic_load_n(&metadata->magic, __ATOMIC_ACQUIRE) != GRALLOC_SHARED_METADATA_MAGIC ||
-        __atomic_load_n(&metadata->version, __ATOMIC_RELAXED) !=
-                GRALLOC_SHARED_METADATA_VERSION) {
+        __atomic_load_n(&metadata->version, __ATOMIC_RELAXED) != GRALLOC_SHARED_METADATA_VERSION) {
         log_e("Bad metadata header on fd %d (magic=0x%08x version=%u)", metadata_fd,
               __atomic_load_n(&metadata->magic, __ATOMIC_RELAXED),
               __atomic_load_n(&metadata->version, __ATOMIC_RELAXED));
@@ -135,10 +133,10 @@ static std::shared_ptr<gralloc_shared_metadata> mapSharedMetadata(int metadata_f
         return nullptr;
     }
 
-    return std::shared_ptr<gralloc_shared_metadata>(
-            metadata, [metadata_size](gralloc_shared_metadata* p) {
-                if (p) munmap(p, metadata_size);
-            });
+    return std::shared_ptr<gralloc_shared_metadata>(metadata,
+                                                    [metadata_size](gralloc_shared_metadata* p) {
+                                                        if (p) munmap(p, metadata_size);
+                                                    });
 }
 
 static std::shared_ptr<gralloc_shared_metadata> getSharedMetadata(buffer_handle_t buffer) {
@@ -160,8 +158,7 @@ static std::shared_ptr<gralloc_shared_metadata> getSharedMetadata(buffer_handle_
 static_assert(sizeof(float) == sizeof(uint32_t), "expected 32-bit float");
 static_assert(static_cast<uint32_t>(Dataspace::UNKNOWN) == 0u,
               "unexpected Dataspace::UNKNOWN value");
-static_assert(static_cast<uint32_t>(BlendMode::NONE) == 1u,
-              "unexpected BlendMode::NONE value");
+static_assert(static_cast<uint32_t>(BlendMode::NONE) == 1u, "unexpected BlendMode::NONE value");
 
 static float bitsToFloat(uint32_t bits) {
     float value;
@@ -915,8 +912,7 @@ AIMapper_Error GbmMesaMapperV5::setStandardMetadata(buffer_handle_t _Nonnull buf
                            ? AIMAPPER_ERROR_NONE
                            : AIMAPPER_ERROR_NO_RESOURCES;
         } else if constexpr (T == StandardMetadataType::BUFFER_ID ||
-                             T == StandardMetadataType::NAME ||
-                             T == StandardMetadataType::WIDTH ||
+                             T == StandardMetadataType::NAME || T == StandardMetadataType::WIDTH ||
                              T == StandardMetadataType::HEIGHT ||
                              T == StandardMetadataType::LAYER_COUNT ||
                              T == StandardMetadataType::PIXEL_FORMAT_REQUESTED ||
@@ -944,21 +940,20 @@ AIMapper_Error GbmMesaMapperV5::listSupportedMetadataTypes(
         const AIMapper_MetadataTypeDescription* _Nullable* _Nonnull outDescriptionList,
         size_t* _Nonnull outNumberOfDescriptions) {
     static constexpr std::array<AIMapper_MetadataTypeDescription, 14> sSupportedMetadataTypes{
-        describeStandard(StandardMetadataType::BUFFER_ID, true, false),
-        describeStandard(StandardMetadataType::NAME, false, false),
-        describeStandard(StandardMetadataType::WIDTH, true, false),
-        describeStandard(StandardMetadataType::HEIGHT, true, false),
-        describeStandard(StandardMetadataType::LAYER_COUNT, true, false),
-        describeStandard(StandardMetadataType::PIXEL_FORMAT_REQUESTED, true, false),
-        describeStandard(StandardMetadataType::USAGE, true, false),
-        describeStandard(StandardMetadataType::ALLOCATION_SIZE, true, false),
-        describeStandard(StandardMetadataType::STRIDE, true, false),
-        describeStandard(StandardMetadataType::PROTECTED_CONTENT, false, false),
-        describeStandard(StandardMetadataType::DATASPACE, true, true),
-        describeStandard(StandardMetadataType::BLEND_MODE, true, true),
-        describeStandard(StandardMetadataType::SMPTE2086, true, true),
-        describeStandard(StandardMetadataType::CTA861_3, true, true)
-    };
+            describeStandard(StandardMetadataType::BUFFER_ID, true, false),
+            describeStandard(StandardMetadataType::NAME, false, false),
+            describeStandard(StandardMetadataType::WIDTH, true, false),
+            describeStandard(StandardMetadataType::HEIGHT, true, false),
+            describeStandard(StandardMetadataType::LAYER_COUNT, true, false),
+            describeStandard(StandardMetadataType::PIXEL_FORMAT_REQUESTED, true, false),
+            describeStandard(StandardMetadataType::USAGE, true, false),
+            describeStandard(StandardMetadataType::ALLOCATION_SIZE, true, false),
+            describeStandard(StandardMetadataType::STRIDE, true, false),
+            describeStandard(StandardMetadataType::PROTECTED_CONTENT, false, false),
+            describeStandard(StandardMetadataType::DATASPACE, true, true),
+            describeStandard(StandardMetadataType::BLEND_MODE, true, true),
+            describeStandard(StandardMetadataType::SMPTE2086, true, true),
+            describeStandard(StandardMetadataType::CTA861_3, true, true)};
     *outDescriptionList = sSupportedMetadataTypes.data();
     *outNumberOfDescriptions = sSupportedMetadataTypes.size();
     return AIMAPPER_ERROR_NONE;
