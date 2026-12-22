@@ -545,12 +545,13 @@ int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_st
     bo = gbm_priv_ops.gbm_bo_create(dev, width, height, format,
                flags);
     if (!bo) {
+        int err = errno;
         log_e("Failed to create BO, size=%dx%d, fmt=%d, usage=%x",
               handle->width, handle->height, handle->format, flags);
         if (handle->prime_fd >= 0) close(handle->prime_fd);
         if (handle->metadata_fd >= 0) close(handle->metadata_fd);
         native_handle_delete(_handle);
-        return -errno;
+        return err ? -err : -ENOMEM;
     }
 
     handle->prime_fd = gbm_priv_ops.gbm_bo_get_fd(bo);
@@ -560,7 +561,7 @@ int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_st
               handle->width, handle->height, handle->format, flags);
         gbm_priv_ops.gbm_bo_destroy(bo);
         native_handle_delete(_handle);
-        return -err;
+        return err ? -err : -ENOMEM;
     }
     handle->stride = gbm_priv_ops.gbm_bo_get_stride(bo);
 #ifdef GBM_BO_IMPORT_FD_MODIFIER
