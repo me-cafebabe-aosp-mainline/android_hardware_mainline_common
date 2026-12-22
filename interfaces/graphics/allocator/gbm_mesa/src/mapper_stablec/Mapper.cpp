@@ -571,49 +571,38 @@ AIMapper_Error GbmMesaMapperV5::setStandardMetadata(buffer_handle_t _Nonnull buf
     std::string metadataTypeName = toString(metadataTypeEnum);
     log_v("Setting metadata type: %s (%ld), size: %zu", metadataTypeName.c_str(), standardMetadataType, metadataSize);
 
-    switch (metadataTypeEnum) {
-        case StandardMetadataType::DATASPACE: {
-            if (metadataSize != sizeof(Dataspace)) return AIMAPPER_ERROR_BAD_VALUE;
-            const auto* value = static_cast<const Dataspace*>(metadata);
-            grallocMetadata->dataspace = *value;
-            log_d("Set dataspace to %d for handle (fd = %d)", static_cast<int>(*value), handle->prime_fd);
+    auto apply = [&]<StandardMetadataType T>(auto&& value) -> AIMapper_Error {
+        if constexpr (T == StandardMetadataType::DATASPACE) {
+            grallocMetadata->dataspace = static_cast<Dataspace>(value);
+            log_d("Set dataspace to %d for handle (fd = %d)",
+                  static_cast<int>(grallocMetadata->dataspace), handle->prime_fd);
             return AIMAPPER_ERROR_NONE;
-        }
-        case StandardMetadataType::BLEND_MODE: {
-            if (metadataSize != sizeof(BlendMode)) return AIMAPPER_ERROR_BAD_VALUE;
-            const auto* value = static_cast<const BlendMode*>(metadata);
-            grallocMetadata->blend_mode = *value;
-            log_d("Set blend_mode to %d for handle (fd = %d)", static_cast<int>(*value), handle->prime_fd);
+        } else if constexpr (T == StandardMetadataType::BLEND_MODE) {
+            grallocMetadata->blend_mode = static_cast<BlendMode>(value);
+            log_d("Set blend_mode to %d for handle (fd = %d)",
+                  static_cast<int>(grallocMetadata->blend_mode), handle->prime_fd);
             return AIMAPPER_ERROR_NONE;
-        }
-        case StandardMetadataType::SMPTE2086: {
-            if (metadataSize != sizeof(Smpte2086)) return AIMAPPER_ERROR_BAD_VALUE;
-            const auto* value = static_cast<const Smpte2086*>(metadata);
-            grallocMetadata->smpte2086 = *value;
+        } else if constexpr (T == StandardMetadataType::SMPTE2086) {
+            grallocMetadata->smpte2086 = value.value_or(Smpte2086{});
             return AIMAPPER_ERROR_NONE;
-        }
-        case StandardMetadataType::CTA861_3: {
-            if (metadataSize != sizeof(Cta861_3)) return AIMAPPER_ERROR_BAD_VALUE;
-            const auto* value = static_cast<const Cta861_3*>(metadata);
-            grallocMetadata->cta861_3 = *value;
+        } else if constexpr (T == StandardMetadataType::CTA861_3) {
+            grallocMetadata->cta861_3 = value.value_or(Cta861_3{});
             return AIMAPPER_ERROR_NONE;
-        }
-
-        // Read-Only types
-        case StandardMetadataType::BUFFER_ID:
-        case StandardMetadataType::NAME:
-        case StandardMetadataType::WIDTH:
-        case StandardMetadataType::HEIGHT:
-        case StandardMetadataType::LAYER_COUNT:
-        case StandardMetadataType::PIXEL_FORMAT_REQUESTED:
-        case StandardMetadataType::USAGE:
+        } else if constexpr (T == StandardMetadataType::BUFFER_ID ||
+                             T == StandardMetadataType::NAME ||
+                             T == StandardMetadataType::WIDTH ||
+                             T == StandardMetadataType::HEIGHT ||
+                             T == StandardMetadataType::LAYER_COUNT ||
+                             T == StandardMetadataType::PIXEL_FORMAT_REQUESTED ||
+                             T == StandardMetadataType::USAGE) {
             log_w("Metadata type %s is read-only", metadataTypeName.c_str());
             return AIMAPPER_ERROR_BAD_VALUE;
-
-        default:
+        } else {
             log_i("Metadata type %s is not supported for set", metadataTypeName.c_str());
             return AIMAPPER_ERROR_UNSUPPORTED;
-    }
+        }
+    };
+    return applyStandardMetadata(metadataTypeEnum, metadata, metadataSize, apply);
 }
 
 constexpr AIMapper_MetadataTypeDescription describeStandard(StandardMetadataType type,
