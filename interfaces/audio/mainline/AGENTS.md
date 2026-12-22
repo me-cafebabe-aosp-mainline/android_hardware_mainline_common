@@ -254,6 +254,10 @@ We link `libaudioserviceexampleimpl` statically and derive from:
 * `plughw:` fallback is what guarantees 16-bit / 48 kHz / stereo everywhere;
   profiles are augmented with that combination even if the hardware does not
   do it natively (`AugmentCapabilities`).
+* Input mix ports advertise `maxOpenStreamCount=1` (their active stream
+  limit is already 1), so AudioPolicy reuses the opened input descriptor and
+  AudioFlinger multiplexes capture clients into one RecordThread instead of
+  opening a second HAL stream that would be rejected.
 * Mix port profiles are the *intersection* (formats, rates, channel count
   range) of the endpoints they are routed to (`IntersectCapabilities`),
   clamped to a channel window per mix port. The augmentation above is what normally keeps the

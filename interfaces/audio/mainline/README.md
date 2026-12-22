@@ -269,6 +269,11 @@ Mix ports:
 * `primary input`: routed from every input device port; absent when there are none.
 * `usb output` / `usb input`: dynamic profiles, routed to the USB templates.
 
+Both `primary input` and `usb input` advertise `maxOpenStreamCount=1` (with
+`maxActiveStreamCount=1`): the HAL opens one input stream at a time, and
+AudioPolicy reuses the opened input descriptor while AudioFlinger multiplexes
+capture clients into one RecordThread, converting rate and channels per track.
+
 The formats and sample rates of the `primary output`, `hra output`,
 `multichannel output` and `primary input` profiles are the *intersection* of
 those of the device ports the mix port is routed to, so that the framework
