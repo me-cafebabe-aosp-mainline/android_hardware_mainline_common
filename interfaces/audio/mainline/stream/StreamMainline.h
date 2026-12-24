@@ -6,6 +6,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -107,10 +108,9 @@ class StreamMainline : public StreamCommonImpl {
     ::android::status_t EnsureDevicesReady();
     ::android::status_t EnsurePassthroughReady();
     bool OpenPcms();
-    // Opens one endpoint's PCM into pcms_, or defers it while another stream
-    // owns the device. `quiet` limits logging for the retries of a deferred
-    // endpoint.
-    void OpenEndpoint(const routing::Endpoint& endpoint, const alsa::PcmConfig& config, bool quiet);
+    // A deferred endpoint stays eligible for recovery if reopening fails.
+    void OpenEndpoint(const routing::Endpoint& endpoint, const alsa::PcmConfig& config,
+                      bool reopening, std::chrono::milliseconds retry_delay = {});
     // Asks the arbiter for the device of `endpoint`. False when the endpoint
     // can not be opened now; a mixed stream then keeps it in deferred_endpoints_.
     bool AcquirePcm(const routing::Endpoint& endpoint, bool quiet);
@@ -118,6 +118,11 @@ class StreamMainline : public StreamCommonImpl {
     void YieldRequestedPcms();
     // Retries the deferred endpoints.
     void ReopenDeferredPcms();
+    bool IsMixedOutput() const;
+    void DeferFailedPcm(const routing::Endpoint& endpoint, std::chrono::milliseconds retry_delay);
+    void RetireFailedPcms();
+    void ResetPcms(bool drain);
+    void StartNullDevice();
     void ClosePcms();
     bool IsArbitrated(const alsa::PcmIdentity& pcm) const;
     bool UsingNullDevice() const;
@@ -163,14 +168,23 @@ class StreamMainline : public StreamCommonImpl {
     // Worker thread state.
     std::vector<routing::Endpoint> active_endpoints_;
     struct OpenPcm {
-        alsa::PcmIdentity identity;
+        routing::Endpoint endpoint;
         std::unique_ptr<alsa::Pcm> pcm;
         std::string key;  // Endpoint::Key() of the endpoint opened.
         std::unique_ptr<dsp::OutputProcessor> processor;
+        // Reset on the first successful write, since open alone can succeed
+        // repeatedly on a device that cannot transfer.
+        std::chrono::milliseconds retry_delay{};
     };
     std::vector<OpenPcm> pcms_;
-    // Endpoints whose device is owned by a direct stream (mixed streams only).
-    std::vector<routing::Endpoint> deferred_endpoints_;
+    // Mixed output endpoints awaiting a direct stream's release (no delay)
+    // or a retry after a hardware error.
+    struct DeferredPcm {
+        routing::Endpoint endpoint;
+        std::chrono::milliseconds retry_delay{};
+        std::chrono::steady_clock::time_point retry_at{};
+    };
+    std::vector<DeferredPcm> deferred_endpoints_;
     // OpenPcms() ran for active_endpoints_; pcms_ may still be empty when
     // every endpoint is deferred.
     bool pcms_opened_ = false;

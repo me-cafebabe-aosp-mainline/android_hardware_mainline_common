@@ -326,7 +326,17 @@ the endpoint is probed) through a shared arbiter (`routing/PcmArbiter.cpp`):
   one substream, or an alsa-lib plugin such as `dmix`) are not arbitrated.
 
 Positions come from `snd_pcm_status()`; under- and overruns are recovered
-with `snd_pcm_prepare()` and counted.
+with `snd_pcm_prepare()` and counted. If a mixed output still cannot write,
+or prepare fails after flush or drain, the worker closes the failed PCM and
+releases its claim. It retries through the arbiter on subsequent starts or
+bursts, beginning after 20 ms and doubling the delay up to 2 seconds until
+a write succeeds. Transient errors opening a mixed output use the same
+retry path. A route change or standby cancels pending retries.
+
+Other working outputs keep playing. If none are available, the paced null
+device consumes the affected bursts. This can cause an audible gap; the
+worker never replays a partially written burst. Direct and passthrough
+outputs retain their normal error handling.
 
 ## HDMI passthrough
 
