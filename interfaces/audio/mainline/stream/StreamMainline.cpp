@@ -8,6 +8,7 @@
 #include "stream/StreamMainline.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <thread>
@@ -27,6 +28,7 @@ using ::aidl::android::hardware::audio::common::SinkMetadata;
 using ::aidl::android::hardware::audio::common::SourceMetadata;
 using ::aidl::android::media::audio::common::AudioChannelLayout;
 using ::aidl::android::media::audio::common::AudioDevice;
+using ::aidl::android::media::audio::common::AudioDeviceDescription;
 using ::aidl::android::media::audio::common::AudioIoFlags;
 using ::aidl::android::media::audio::common::AudioOffloadInfo;
 using ::aidl::android::media::audio::common::AudioOutputFlags;
@@ -105,6 +107,10 @@ constexpr auto kYieldPollInterval = std::chrono::milliseconds(5);
 
 constexpr auto kFirstPcmRetry = std::chrono::milliseconds(20);
 constexpr auto kMaxPcmRetry = std::chrono::milliseconds(2000);
+
+// The framework can queue input removal behind the output's one-second
+// AUDIO_BECOMING_NOISY delay. Bound the gap if the route never changes.
+constexpr auto kUsbInputDisconnectGrace = std::chrono::seconds(2);
 
 std::shared_ptr<routing::PcmArbiter::Client> MakeArbiterClient(const StreamDeps& deps,
                                                                const StreamContext& context,
@@ -241,6 +247,11 @@ bool StreamMainline::UsingNullDevice() const {
 
 bool StreamMainline::OnNullPath() const {
     return UsingNullDevice() || (pcms_opened_ && pcms_.empty() && !deferred_endpoints_.empty());
+}
+
+bool StreamMainline::InputDisconnected() const {
+    // The patch can disappear between the worker's connection check and transfer.
+    return is_input_ && (active_endpoints_.empty() || usb_input_deadline_);
 }
 
 bool StreamMainline::IsArbitrated(const alsa::PcmIdentity& pcm) const {
@@ -521,6 +532,7 @@ void StreamMainline::ApplyPendingEndpoints() {
     // or transfer. For a running stream this happens within the same burst,
     // which is what a patch update requires.
     ClosePcms();
+    usb_input_deadline_.reset();
     null_running_ = false;
 }
 
@@ -539,8 +551,8 @@ void StreamMainline::ApplyPendingEndpoints() {
 }
 
 ::android::status_t StreamMainline::EnsureDevicesReady() {
-    if (active_endpoints_.empty()) {
-        // Not patched yet. The worker does not transfer in this case.
+    if (active_endpoints_.empty() || usb_input_deadline_) {
+        // Wait for a patch before opening hardware.
         return ::android::OK;
     }
     if (passthrough_ != nullptr) return EnsurePassthroughReady();
@@ -707,14 +719,42 @@ void StreamMainline::ResetPcms(bool drain) {
     return ::android::OK;
 }
 
+::android::status_t StreamMainline::TransferDisconnectedInput(void* buffer, size_t frame_count,
+                                                              int32_t* latency_ms) {
+    *latency_ms = StreamDescriptor::LATENCY_UNKNOWN;
+    const int rate = getContext().getSampleRate();
+    if (rate <= 0) return ::android::NO_INIT;
+    if (usb_input_deadline_) {
+        const auto burst = std::chrono::duration<double>(static_cast<double>(frame_count) / rate);
+        if (::android::base::boot_clock::now() + burst > *usb_input_deadline_) {
+            LOG(ERROR) << Tag() << "USB input still disconnected, giving up";
+            return ::android::INVALID_OPERATION;
+        }
+    }
+    // Match StreamInWorkerLogic's disconnected input, including overwriting
+    // any partial read. A zero-length reply makes AudioFlinger retry standby.
+    StartNullDevice();
+    null_device_.Transfer(buffer, frame_count, frame_size_bytes_, true);
+    return ::android::OK;
+}
+
 ::android::status_t StreamMainline::TransferInput(void* buffer, size_t frame_count,
                                                   int32_t* latency_ms) {
+    if (InputDisconnected()) return TransferDisconnectedInput(buffer, frame_count, latency_ms);
     alsa::Pcm& pcm = *pcms_.front().pcm;
     const snd_pcm_sframes_t read = pcm.Read(buffer, frame_count);
     if (read < 0) {
         LOG(WARNING) << Tag() << __func__ << ": read from " << pcm.name()
                      << " failed: " << alsa::ErrorString(static_cast<int>(read));
-        return ::android::INVALID_OPERATION;
+        const auto& connection = pcms_.front().endpoint.device.type.connection;
+        if (read != -ENODEV || connection != AudioDeviceDescription::CONNECTION_USB) {
+            return ::android::INVALID_OPERATION;
+        }
+        LOG(WARNING) << Tag() << "USB input disconnected, returning silence for up to "
+                     << kUsbInputDisconnectGrace.count() << " s while waiting for a new route";
+        usb_input_deadline_ = ::android::base::boot_clock::now() + kUsbInputDisconnectGrace;
+        ClosePcms();
+        return TransferDisconnectedInput(buffer, frame_count, latency_ms);
     }
     alsa::ReorderChannelsAlsaToAndroid(buffer, frame_count, channel_count_, *alsa_format_,
                                        getContext().getChannelLayout());
@@ -748,7 +788,7 @@ void StreamMainline::ResetPcms(bool drain) {
         *latency_ms = null_device_.LatencyMs(buffer_size_frames_);
         return ::android::OK;
     }
-    if (pcms_.empty()) {
+    if (pcms_.empty() && !InputDisconnected()) {
         LOG(ERROR) << Tag() << __func__ << ": no PCM device is open";
         *latency_ms = StreamDescriptor::LATENCY_UNKNOWN;
         return ::android::NO_INIT;
@@ -764,6 +804,8 @@ void StreamMainline::ResetPcms(bool drain) {
 }
 
 ::android::status_t StreamMainline::refinePosition(StreamDescriptor::Position* position) {
+    // The worker reports UNKNOWN when there is no hardware position.
+    if (InputDisconnected()) return ::android::NO_INIT;
     if (passthrough_ != nullptr) {
         // Frames of the content, not the bytes the worker counts.
         position->frames = passthrough_->PresentedFrames(&position->timeNs);

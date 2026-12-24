@@ -310,6 +310,13 @@ Flushing a paused input puts it in standby. The worker closes the capture PCM
 even if the framework has already removed its route. The next start uses the
 current route and continues the stream's frame count.
 
+USB removal can reach ALSA before Android removes the audio patch. If a
+USB microphone read returns `-ENODEV`, the reader closes the PCM and
+returns paced silence with unknown position and latency for up to two
+seconds. If the patch still points to the missing microphone after that,
+the read fails. Only a fresh route can authorize a new open: another
+device might have taken the old card number.
+
 Most PCM devices can be opened by one stream at a time, yet the framework
 keeps `primary output` open and routed while a direct output (`hra output`,
 `multichannel output`, `hdmi passthrough`) plays to the same device, and writes silence to it for

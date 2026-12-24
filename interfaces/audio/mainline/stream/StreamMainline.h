@@ -12,6 +12,7 @@
 #include <optional>
 #include <vector>
 
+#include <android-base/chrono_utils.h>
 #include <android-base/thread_annotations.h>
 #include <core-impl/Stream.h>
 
@@ -129,8 +130,11 @@ class StreamMainline : public StreamCommonImpl {
     // True when every endpoint is either null or deferred, i.e. the stream
     // plays into the null device.
     bool OnNullPath() const;
+    bool InputDisconnected() const;
     ::android::status_t TransferOutput(void* buffer, size_t frame_count, int32_t* latency_ms);
     ::android::status_t TransferInput(void* buffer, size_t frame_count, int32_t* latency_ms);
+    ::android::status_t TransferDisconnectedInput(void* buffer, size_t frame_count,
+                                                  int32_t* latency_ms);
     alsa::PcmConfig MakePcmConfig() const;
     // The processor for the endpoint `key`, nullptr when its output plays the
     // stream as it is (or the stream is not a PCM output).
@@ -193,6 +197,9 @@ class StreamMainline : public StreamCommonImpl {
     // Highest frame position reported for an input stream, which never goes
     // back (refinePosition()).
     int64_t last_input_frames_ = 0;
+    // After USB removal the ALSA card index can be reused. Only a new route
+    // may authorize another open, even across standby.
+    std::optional<::android::base::boot_clock::time_point> usb_input_deadline_;
     // OutputConfigs::version() the open processors follow.
     uint64_t output_configs_version_ = 0;
 };

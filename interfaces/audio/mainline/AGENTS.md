@@ -262,6 +262,9 @@ We link `libaudioserviceexampleimpl` statically and derive from:
   Close the capture PCM on the worker there. The framework can remove the
   patch before flushing, and there is no subsequent `standby()` command.
   Output flush goes to IDLE and still needs a prepared PCM.
+* A USB input read returning `-ENODEV` starts a two-second silence
+  interval. Standby must not authorize reopening that ALSA card number;
+  only a fresh route can do that.
 * Mix port profiles are the *intersection* (formats, rates, channel count
   range) of the endpoints they are routed to (`IntersectCapabilities`),
   clamped to a channel window per mix port. The augmentation above is what normally keeps the
