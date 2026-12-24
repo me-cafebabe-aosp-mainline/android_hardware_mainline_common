@@ -36,7 +36,7 @@ here yet.
 | Input flush and standby | Xiaomi Pad 5 (nabu): switching to USB closed the built-in PCM without preparing it again. The ten VTS input I/O cases passed (read, drain, standby, pause and flush in both setup orders). |
 | USB input removal | nabu, AB13X: two physical unplugs returned 53 and 52 paced silent bursts after `-ENODEV`. Built-in capture resumed on a new route without a rejected burst. The two-second timeout with no route update remains untested. |
 | Capture route changes | nabu: the reader stopped the codec and closed the PCM before releasing the Mic route. Both ports closed cleanly on USB insertion. The ten input cases passed again with 112 zero-XRUN closes. The codec also reported 17 TX6 overflow flags at port closure during those tests. |
-| Mixed PCM retry after a failed write, prepare or transient open | The original XRUN/prepare timeout and persistent AIDL `ERROR` were observed on nabu. Device verification of automatic reopen, paced gaps and direct-stream pre-emption during retry is pending. |
+| Mixed PCM retry after a failed write, prepare or transient open | nabu: after eight seconds of contention, the same mixed output reopened the speaker. Unplugging two USB adapters during playback exercised failed writes and recovery to the speaker. A failed prepare on a running mixed output and direct-stream pre-emption during retry remain unverified. |
 
 ## Known issues
 
