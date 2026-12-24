@@ -306,6 +306,10 @@ when the hardware does not accept the requested format / rate / channels
 natively, which is what makes an arbitrary card "just work" with the
 framework's 48 kHz stereo configuration.
 
+Flushing a paused input puts it in standby. The worker closes the capture PCM
+even if the framework has already removed its route. The next start uses the
+current route and continues the stream's frame count.
+
 Most PCM devices can be opened by one stream at a time, yet the framework
 keeps `primary output` open and routed while a direct output (`hra output`,
 `multichannel output`, `hdmi passthrough`) plays to the same device, and writes silence to it for

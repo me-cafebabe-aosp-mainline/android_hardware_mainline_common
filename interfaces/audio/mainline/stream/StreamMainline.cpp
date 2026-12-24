@@ -627,6 +627,9 @@ void StreamMainline::ApplyPendingEndpoints() {
 }
 
 ::android::status_t StreamMainline::flush() {
+    // Input flush enters STANDBY directly. The framework may already have
+    // removed the capture route, so preparing the old PCM can fail.
+    if (is_input_) return standby();
     if (passthrough_ != nullptr) passthrough_->Flush();
     ResetPcms(false /*drain*/);
     return ::android::OK;

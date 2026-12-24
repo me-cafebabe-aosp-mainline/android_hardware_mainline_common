@@ -33,6 +33,7 @@ here yet.
 | AC97 front panel with UCM: front headphones as a bus output | Realtek ALC887 (B85): "PCH: Headphones", picked in Default audio devices, plays |
 | Cellular voice call routing (`ITelephony`, `VoiceSession`, hostless voice PCM, `IN_TELEPHONY_RX`/`OUT_TELEPHONY_TX`) | Samsung Galaxy A3 (2015) (`samsung-a2015`, QDSP6 `CS-Voice`): live cellular calls with AMR-WB audio, Earpiece ↔ Speaker switching, voice volume and mic mute |
 | Input stream sharing between capture clients (`maxOpenStreamCount=1`) | Tested live on nabu; verified running |
+| Input flush and standby | Xiaomi Pad 5 (nabu): switching to USB closed the built-in PCM without preparing it again. The ten VTS input I/O cases passed (read, drain, standby, pause and flush in both setup orders). |
 | Mixed PCM retry after a failed write, prepare or transient open | The original XRUN/prepare timeout and persistent AIDL `ERROR` were observed on nabu. Device verification of automatic reopen, paced gaps and direct-stream pre-emption during retry is pending. |
 
 ## Known issues
