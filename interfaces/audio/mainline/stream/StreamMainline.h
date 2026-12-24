@@ -52,7 +52,8 @@ struct StreamDeps {
 // DriverInterface runs on the stream's worker thread. The two sides talk
 // through `connected_endpoints_` (guarded by `lock_`) and the
 // `endpoints_updated_` flag; the worker copies the list into
-// `active_endpoints_` and (re)opens the PCM devices accordingly.
+// `active_endpoints_` and (re)opens the PCM devices accordingly. For capture
+// the worker also owns the UCM route, so it can stop the PCM before release.
 //
 // A stream may be connected to several device ports at once (e.g. speaker and
 // headphones for a ringtone); one PCM device is opened per endpoint and the
@@ -98,9 +99,10 @@ class StreamMainline : public StreamCommonImpl {
     ndk::ScopedAStatus setGain(float gain) override;
 
   private:
+    class InputWorker;
     // Resolves AIDL devices to endpoints. Unknown devices are an error.
     std::optional<std::vector<routing::Endpoint>> ResolveEndpoints(const ConnectedDevices& devices);
-    // Releases the hardware routing of everything in connected_endpoints_.
+    // Called at shutdown or after joining the worker.
     void ReleaseRouting();
     // Worker thread: picks up a new endpoint list posted by setConnectedDevices.
     void ApplyPendingEndpoints();

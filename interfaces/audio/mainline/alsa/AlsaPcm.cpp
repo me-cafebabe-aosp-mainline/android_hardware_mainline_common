@@ -401,7 +401,9 @@ snd_pcm_sframes_t Pcm::Read(void* buffer, snd_pcm_uframes_t frames) {
     int attempts = 0;
     while (remaining > 0) {
         const snd_pcm_sframes_t read = snd_pcm_readi(handle_.get(), data, remaining);
-        if (read >= 0) {
+        // A zero-progress read would spin here and prevent route teardown.
+        if (read == 0) return -EIO;
+        if (read > 0) {
             remaining -= static_cast<snd_pcm_uframes_t>(read);
             data += static_cast<size_t>(read) * frame_bytes;
             attempts = 0;

@@ -17,6 +17,7 @@
 #include <Utils.h>
 #include <error/Result.h>
 #include <error/expected_utils.h>
+#include <fmq/EventFlag.h>
 
 #include "alsa/AlsaError.h"
 #include "alsa/AlsaFormat.h"
@@ -132,8 +133,76 @@ std::shared_ptr<routing::PcmArbiter::Client> MakeArbiterClient(const StreamDeps&
 
 }  // namespace
 
+// A patch can be reset without a subsequent flush or burst. Wake the reader
+// to retire the old microphone even when the client stops sending commands.
+// Leave command consumption, replies and state transitions to the AIDL worker.
+class StreamMainline::InputWorker final : public StreamInWorker {
+  public:
+    static CreateInstance Creator(StreamMainline* stream) {
+        return [stream](StreamContext* context, DriverInterface* driver) {
+            return new InputWorker(context, driver, stream);
+        };
+    }
+
+    InputWorker(StreamContext* context, DriverInterface* driver, StreamMainline* stream)
+        : StreamInWorker(context, driver), stream_(stream) {}
+
+    void setIsConnected(bool connected) override {
+        StreamInWorker::setIsConnected(connected);
+        std::lock_guard guard(stream_->lock_);
+        if (events_ != nullptr && events_->wake(kRouteChanged) != ::android::OK) {
+            LOG(ERROR) << "Failed to wake capture worker for route change";
+        }
+    }
+
+  private:
+    // MessageQueueBase::writeBlocking uses FMQ_NOT_EMPTY (bit 1). Bit 0
+    // belongs to writers waiting for space. No route command enters the FMQ.
+    static constexpr uint32_t kCommandAvailable = 1u << 1;
+    static constexpr uint32_t kRouteChanged = 1u << 2;
+    using EventFlag = ::android::hardware::EventFlag;
+
+    std::string init() override {
+        if (auto error = StreamInWorkerLogic::init(); !error.empty()) return error;
+        if (EventFlag::createEventFlag(mContext->getCommandMQ()->getEventFlagWord(), &events_) !=
+            ::android::OK) {
+            return "Cannot wait for capture route changes";
+        }
+        return {};
+    }
+
+    Status cycle() override {
+        Status status = Status::ABORT;
+        for (;;) {
+            stream_->ApplyPendingEndpoints();
+            if (mContext->getCommandMQ()->availableToRead() != 0) {
+                status = StreamInWorkerLogic::cycle();
+                break;
+            }
+            uint32_t bits;
+            if (events_->wait(kCommandAvailable | kRouteChanged, &bits, 0, true /*retry*/) !=
+                ::android::OK) {
+                LOG(ERROR) << "Failed to wait for capture commands";
+                break;
+            }
+        }
+        if (status == Status::ABORT) mDriver->shutdown();
+        if (status != Status::CONTINUE) {
+            // Exclude a concurrent Binder wake before onClose unmaps the FMQ.
+            std::lock_guard guard(stream_->lock_);
+            EventFlag::deleteEventFlag(&events_);
+        }
+        return status;
+    }
+
+    StreamMainline* const stream_;
+    EventFlag* events_ = nullptr;
+};
+
 StreamMainline::StreamMainline(StreamContext* context, const Metadata& metadata, StreamDeps deps)
-    : StreamCommonImpl(context, metadata),
+    : StreamCommonImpl(
+              context, metadata,
+              isInput(metadata) ? InputWorker::Creator(this) : getDefaultOutWorkerCreator()),
       deps_(std::move(deps)),
       is_input_(isInput(metadata)),
       frame_size_bytes_(getContext().getFrameSize()),
@@ -185,9 +254,13 @@ std::optional<std::vector<routing::Endpoint>> StreamMainline::ResolveEndpoints(
 }
 
 void StreamMainline::ReleaseRouting() {
-    std::lock_guard guard(lock_);
-    for (const auto& endpoint : connected_endpoints_) deps_.routing->Release(endpoint);
-    connected_endpoints_.clear();
+    std::vector<routing::Endpoint> released;
+    {
+        std::lock_guard guard(lock_);
+        released.swap(is_input_ ? active_endpoints_ : connected_endpoints_);
+        connected_endpoints_.clear();
+    }
+    for (const auto& endpoint : released) deps_.routing->Release(endpoint);
 }
 
 ndk::ScopedAStatus StreamMainline::setConnectedDevices(const ConnectedDevices& devices) {
@@ -214,21 +287,20 @@ ndk::ScopedAStatus StreamMainline::setConnectedDevices(const ConnectedDevices& d
     }
 
     {
-        // Switch the hardware routing right away: the worker only picks the
-        // new PCM devices up on its next transfer, but enabling the UCM device
-        // early gives the codec time to settle. Acquire before release so that
-        // a device shared by the old and the new set never gets toggled.
         std::lock_guard guard(lock_);
-        for (const auto& endpoint : *endpoints) deps_.routing->Acquire(endpoint);
-        for (const auto& endpoint : connected_endpoints_) deps_.routing->Release(endpoint);
+        // Enable outputs early to let the codec settle. On input, switching
+        // sources under a running capture PCM can starve the codec FIFO.
+        if (!is_input_) {
+            for (const auto& endpoint : *endpoints) deps_.routing->Acquire(endpoint);
+            for (const auto& endpoint : connected_endpoints_) deps_.routing->Release(endpoint);
+        }
         connected_endpoints_ = std::move(*endpoints);
+        endpoints_updated_.store(true, std::memory_order_release);
         LOG(INFO) << Tag() << __func__ << ": routed to " << connected_endpoints_.size()
                   << " endpoint(s)";
         for (const auto& e : connected_endpoints_) LOG(INFO) << Tag() << "  " << e.ToString();
     }
-    // Publish the new list before the base class flips the worker's
-    // "connected" flag, otherwise the worker could transfer without devices.
-    endpoints_updated_.store(true, std::memory_order_release);
+    // Publish the endpoints before the base class notifies the worker.
     return StreamCommonImpl::setConnectedDevices(devices);
 }
 
@@ -523,15 +595,21 @@ void StreamMainline::ClosePcms() {
 }
 
 void StreamMainline::ApplyPendingEndpoints() {
-    if (!endpoints_updated_.exchange(false, std::memory_order_acq_rel)) return;
+    if (!endpoints_updated_.load(std::memory_order_acquire)) return;
+    std::vector<routing::Endpoint> next;
     {
         std::lock_guard guard(lock_);
-        active_endpoints_ = connected_endpoints_;
+        next = connected_endpoints_;
+        endpoints_updated_.store(false, std::memory_order_relaxed);
     }
-    // Devices are reopened lazily by EnsureDevicesReady(), on the next start
-    // or transfer. For a running stream this happens within the same burst,
-    // which is what a patch update requires.
+    // Close before any UCM operation: enabling a conflicting device can
+    // disable the old one. Acquire first to keep a shared route enabled.
     ClosePcms();
+    if (is_input_) {
+        for (const auto& endpoint : next) deps_.routing->Acquire(endpoint);
+        for (const auto& endpoint : active_endpoints_) deps_.routing->Release(endpoint);
+    }
+    active_endpoints_ = std::move(next);
     usb_input_deadline_.reset();
     null_running_ = false;
 }
@@ -743,6 +821,13 @@ void StreamMainline::ResetPcms(bool drain) {
     if (InputDisconnected()) return TransferDisconnectedInput(buffer, frame_count, latency_ms);
     alsa::Pcm& pcm = *pcms_.front().pcm;
     const snd_pcm_sframes_t read = pcm.Read(buffer, frame_count);
+    if (endpoints_updated_.load(std::memory_order_acquire)) {
+        // A route change raced this blocking read. Discard even a partial
+        // result from the previous microphone.
+        std::memset(buffer, 0, frame_count * frame_size_bytes_);
+        *latency_ms = StreamDescriptor::LATENCY_UNKNOWN;
+        return ::android::OK;
+    }
     if (read < 0) {
         LOG(WARNING) << Tag() << __func__ << ": read from " << pcm.name()
                      << " failed: " << alsa::ErrorString(static_cast<int>(read));
@@ -805,7 +890,9 @@ void StreamMainline::ResetPcms(bool drain) {
 
 ::android::status_t StreamMainline::refinePosition(StreamDescriptor::Position* position) {
     // The worker reports UNKNOWN when there is no hardware position.
-    if (InputDisconnected()) return ::android::NO_INIT;
+    if (InputDisconnected() || (is_input_ && endpoints_updated_.load(std::memory_order_acquire))) {
+        return ::android::NO_INIT;
+    }
     if (passthrough_ != nullptr) {
         // Frames of the content, not the bytes the worker counts.
         position->frames = passthrough_->PresentedFrames(&position->timeNs);
@@ -844,8 +931,8 @@ void StreamMainline::ClampInputPosition(StreamDescriptor::Position* position) {
 void StreamMainline::shutdown() {
     ClosePcms();
     null_running_ = false;
-    active_endpoints_.clear();
     ReleaseRouting();
+    active_endpoints_.clear();
 }
 
 // --- Concrete streams --------------------------------------------------------

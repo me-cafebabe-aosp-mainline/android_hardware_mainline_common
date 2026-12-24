@@ -220,9 +220,9 @@ We link `libaudioserviceexampleimpl` statically and derive from:
 ## Threading
 
 * Binder threads: everything in `ModuleMainline`, `ControlService`,
-  `StreamMainline::setConnectedDevices` / `setGain`, `RoutingController`,
-  `UcmManager`, `VoiceSession` (own mutex). `PcmArbiter` is called from the
-  workers, and read by `dump()` and `ControlService`.
+  `StreamMainline::setConnectedDevices` / `setGain`, `VoiceSession` (own
+  mutex) and output route changes. `PcmArbiter` is called from the workers,
+  and read by `dump()` and `ControlService`.
 * One worker thread per stream (created by `StreamCommonImpl`): all
   `DriverInterface` methods and every `alsa::Pcm` call. A stream's PCM
   handles are never touched from Binder threads. The two exceptions that
@@ -231,10 +231,15 @@ We link `libaudioserviceexampleimpl` statically and derive from:
   "Design decisions"); neither touches a stream's handle.
 * Hand-over: `connected_endpoints_` (guarded by `lock_`) + atomic
   `endpoints_updated_`; the worker copies into `active_endpoints_`.
-* `UcmManager` and `RoutingController` have their own mutexes; never call
-  into them while holding a stream's `lock_` from the worker thread (the
-  Binder side does hold `lock_` while calling `RoutingController`, which is
-  fine because the worker never takes a routing lock).
+* `InputWorker` waits for a command or route change on the command FMQ's
+  event word. Recheck the default `FMQ_NOT_EMPTY` bit in libfmq when
+  updating AOSP. Only `StreamInWorkerLogic` consumes and answers commands.
+  Close the old capture PCM before changing UCM devices, including when a
+  patch is removed without another burst.
+* `UcmManager` and `RoutingController` have their own mutexes. Workers
+  must drop the stream's `lock_` before calling them. Capture routing
+  follows `active_endpoints_` on the reader; output routing follows
+  `connected_endpoints_` on Binder threads until worker shutdown.
 * `PcmArbiter` has its own mutex and never calls into a stream: a pre-empted
   stream only sees an atomic flag, which its worker polls in `start()` /
   `transfer()`, and it closes its own PCM. The worker calls into the arbiter
@@ -427,7 +432,7 @@ We link `libaudioserviceexampleimpl` statically and derive from:
   when the channel count changes. The processor must not allocate once it
   has seen the largest buffer.
 * `MixerSettings` re-applies stored values from
-  `RoutingController::SetDeviceEnabledListener()`, i.e. on a Binder thread
+  `RoutingController::SetDeviceEnabledListener()` on the enabling thread
   with the routing lock held: it must not call back into routing or streams.
 * Version 1 of the interface is frozen (`aidl/aidl_api/`); version 2 (HDMI
   diagnostics: high bit rate source and reset, last passthrough attempt,

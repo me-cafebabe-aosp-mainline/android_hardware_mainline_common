@@ -297,9 +297,10 @@ to ALSA's `FL FR BL BR FC LFE (SL SR)` for 5.1 / 7.1.
 
 `stream/StreamMainline.cpp` implements the example HAL's `DriverInterface`.
 When a stream is patched, `setConnectedDevices()` resolves the device ports
-to endpoints, enables their UCM devices (`routing/RoutingController.cpp`,
-reference counted, conflicting UCM devices are disabled first) and posts the
-list to the worker thread. The worker opens one PCM per endpoint on the next
+to endpoints and posts the list to the worker. For playback it also enables
+the UCM devices immediately. For capture the worker switches them after
+closing the old PCM. `routing/RoutingController.cpp` counts references to
+each device. The worker opens one PCM per endpoint on the next
 `start()` / `transfer()`, so routing changes on a running stream are handled
 in place. PCM devices are opened as `hw:` first and fall back to `plughw:`
 when the hardware does not accept the requested format / rate / channels
@@ -309,6 +310,10 @@ framework's 48 kHz stereo configuration.
 Flushing a paused input puts it in standby. The worker closes the capture PCM
 even if the framework has already removed its route. The next start uses the
 current route and continues the stream's frame count.
+
+A route notification wakes the reader even if no more audio commands
+arrive. If the reader sees a route change when a blocking read returns,
+it replaces that burst with silence to discard the old microphone's samples.
 
 USB removal can reach ALSA before Android removes the audio patch. If a
 USB microphone read returns `-ENODEV`, the reader closes the PCM and
