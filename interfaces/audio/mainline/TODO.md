@@ -110,6 +110,13 @@ here yet.
    audioserver connected. The result files have no logs. Data asked: `adb logcat -b all`
    of a run, `dmesg | grep avc`, `getprop | grep init.svc.*audio`, and
    whether the image's `audioserver.rc` is the stock one.
+5. A UCM device that is switched off because another one conflicts with it
+   stays off while something still holds it. `UcmManager::EnableDevice()`
+   disables conflicting devices, but `RoutingController` keeps their
+   reference counts, so releasing the newer device does not bring them back,
+   and a further `Acquire()` of the older one is not the first and enables
+   nothing. Found by reading the code on a phone whose speaker and earpiece
+   conflict; not reproduced.
 
 ## TODO
 
