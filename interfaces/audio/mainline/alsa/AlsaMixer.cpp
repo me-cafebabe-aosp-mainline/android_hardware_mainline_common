@@ -253,11 +253,36 @@ void ApplyElementPlaybackVolume(snd_mixer_elem_t* elem, float clamped, bool allo
     }
 }
 
+SavedVolume ReadPlaybackVolume(snd_mixer_elem_t* elem) {
+    SavedVolume saved{snd_mixer_selem_get_name(elem), snd_mixer_selem_get_index(elem), {}};
+    for (int i = 0; i <= SND_MIXER_SCHN_LAST; ++i) {
+        const auto channel = static_cast<snd_mixer_selem_channel_id_t>(i);
+        long value = 0;
+        if (snd_mixer_selem_has_playback_channel(elem, channel) &&
+            snd_mixer_selem_get_playback_volume(elem, channel, &value) == 0) {
+            saved.channels.emplace_back(i, value);
+        }
+    }
+    return saved;
+}
+
+// Applies the volume and, when that moved `elem`, adds its old value to `changed`.
+void ApplyAndRemember(snd_mixer_elem_t* elem, float clamped, bool allow_raw_fallback,
+                      std::vector<SavedVolume>& changed) {
+    SavedVolume before = ReadPlaybackVolume(elem);
+    ApplyElementPlaybackVolume(elem, clamped, allow_raw_fallback);
+    if (ReadPlaybackVolume(elem).channels != before.channels) {
+        changed.push_back(std::move(before));
+    }
+}
+
 }  // namespace
 
-void SetPlaybackVolume(int card, const std::vector<std::string>& elements, float volume) {
+std::vector<SavedVolume> SetPlaybackVolume(int card, const std::vector<std::string>& elements,
+                                           float volume) {
+    std::vector<SavedVolume> changed;
     MixerHandle mixer = OpenMixer(card);
-    if (mixer == nullptr) return;
+    if (mixer == nullptr) return changed;
     const float clamped = std::clamp(volume, 0.0f, 1.0f);
 
     if (!elements.empty()) {
@@ -267,10 +292,10 @@ void SetPlaybackVolume(int card, const std::vector<std::string>& elements, float
             snd_mixer_selem_id_set_name(id, name.c_str());
             snd_mixer_selem_id_set_index(id, 0);
             if (snd_mixer_elem_t* elem = snd_mixer_find_selem(mixer.get(), id); elem != nullptr) {
-                ApplyElementPlaybackVolume(elem, clamped, /*allow_raw_fallback=*/true);
+                ApplyAndRemember(elem, clamped, /*allow_raw_fallback=*/true, changed);
             }
         }
-        return;
+        return changed;
     }
 
     for (snd_mixer_elem_t* elem = snd_mixer_first_elem(mixer.get()); elem != nullptr;
@@ -278,7 +303,27 @@ void SetPlaybackVolume(int card, const std::vector<std::string>& elements, float
         if (!snd_mixer_selem_is_active(elem)) continue;
         const std::string lower = ToLower(snd_mixer_selem_get_name(elem));
         if (IsBlacklisted(lower) || IsInputLoopback(lower)) continue;
-        ApplyElementPlaybackVolume(elem, clamped, /*allow_raw_fallback=*/false);
+        ApplyAndRemember(elem, clamped, /*allow_raw_fallback=*/false, changed);
+    }
+    return changed;
+}
+
+void RestorePlaybackVolume(int card, const std::vector<SavedVolume>& saved) {
+    if (saved.empty()) return;
+    MixerHandle mixer = OpenMixer(card);
+    if (mixer == nullptr) return;
+
+    snd_mixer_selem_id_t* id = nullptr;
+    snd_mixer_selem_id_alloca(&id);
+    for (const SavedVolume& volume : saved) {
+        snd_mixer_selem_id_set_name(id, volume.element.c_str());
+        snd_mixer_selem_id_set_index(id, volume.index);
+        snd_mixer_elem_t* elem = snd_mixer_find_selem(mixer.get(), id);
+        if (elem == nullptr) continue;
+        for (const auto& [channel, value] : volume.channels) {
+            snd_mixer_selem_set_playback_volume(
+                    elem, static_cast<snd_mixer_selem_channel_id_t>(channel), value);
+        }
     }
 }
 

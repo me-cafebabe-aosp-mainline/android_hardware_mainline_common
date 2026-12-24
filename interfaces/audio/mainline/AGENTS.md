@@ -353,6 +353,8 @@ We link `libaudioserviceexampleimpl` statically and derive from:
   cellular call: the hostless voice path carries no data through the HAL, so
   `VoiceSession` applies the call volume to the RX device's UCM playback
   elements and mutes the TX device's capture switches in hardware instead.
+  Playback shares those controls, so it writes back the old volumes and
+  unmutes before it releases a device.
 * Cellular voice (`ITelephony`, `ModuleMainline::VoiceSession`):
   `DeviceInventory::DiscoverVoicePcm()` picks the first duplex PCM whose
   id / name contains "voice"; `ConfigurationBuilder` exposes the

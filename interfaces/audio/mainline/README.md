@@ -450,7 +450,9 @@ HAL implements `ITelephony` and drives that PCM:
 * Call volume (`setTelecomConfig`) applies the alsamixer perceptual cubic
   curve (60 * log10(v) dB, capped at 0 dB unity) to the RX device's UCM
   `PlaybackMixerElem` / `PlaybackMasterElem`, falling back to the card's
-  non-blacklisted dB-scaled playback controls. Mic mute drives the TX
+  non-blacklisted dB-scaled playback controls (which can include mic gains,
+  so a phone's profile should name the elements). The values it replaced are
+  written back when the call leaves the device. Mic mute drives the TX
   device's UCM `CaptureMixerElem` / `CaptureMasterElem` capture switches,
   falling back to all non-blacklisted capture switches of the card.
 

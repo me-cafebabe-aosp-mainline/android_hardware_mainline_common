@@ -242,6 +242,7 @@ struct ModuleMainline::VoiceSession {
             StopPcmLocked();
         }
         if (new_rx != active_rx_) {
+            RestoreVolumeLocked();
             if (active_rx_) routing_->Release(*active_rx_);
             active_rx_ = new_rx;
             if (active_rx_) {
@@ -251,6 +252,7 @@ struct ModuleMainline::VoiceSession {
             }
         }
         if (new_tx != active_tx_) {
+            UnmuteLocked();
             if (active_tx_) routing_->Release(*active_tx_);
             active_tx_ = new_tx;
             if (active_tx_) {
@@ -267,7 +269,29 @@ struct ModuleMainline::VoiceSession {
   private:
     void ApplyVolumeLocked() {
         const int card = active_rx_ != nullptr ? active_rx_->card : voice_pcm_.card;
-        alsa::SetPlaybackVolume(card, PlaybackMixerElementsFor(*inventory_, active_rx_), volume_);
+        std::vector<alsa::SavedVolume> changed = alsa::SetPlaybackVolume(
+                card, PlaybackMixerElementsFor(*inventory_, active_rx_), volume_);
+        // Only the first change of an element shows its value from before the call.
+        for (alsa::SavedVolume& volume : changed) {
+            const bool known = std::any_of(
+                    saved_volume_.begin(), saved_volume_.end(), [&](const alsa::SavedVolume& v) {
+                        return v.element == volume.element && v.index == volume.index;
+                    });
+            if (!known) saved_volume_.push_back(std::move(volume));
+        }
+        saved_card_ = card;
+    }
+
+    // The call volume goes to mixer controls that playback uses as well.
+    void RestoreVolumeLocked() {
+        alsa::RestorePlaybackVolume(saved_card_, saved_volume_);
+        saved_volume_.clear();
+    }
+
+    void UnmuteLocked() {
+        if (active_tx_ == nullptr || !mic_muted_) return;
+        alsa::SetCaptureMute(active_tx_->card, CaptureMixerElementsFor(*inventory_, active_tx_),
+                             false);
     }
 
     void ApplyMicMuteLocked() {
@@ -296,10 +320,12 @@ struct ModuleMainline::VoiceSession {
 
     void StopLocked() {
         StopPcmLocked();
+        RestoreVolumeLocked();
         if (active_rx_) {
             routing_->Release(*active_rx_);
             active_rx_ = nullptr;
         }
+        UnmuteLocked();
         if (active_tx_) {
             routing_->Release(*active_tx_);
             active_tx_ = nullptr;
@@ -314,6 +340,9 @@ struct ModuleMainline::VoiceSession {
             ::aidl::android::media::audio::common::AudioMode::NORMAL;
     float volume_ = 1.0f;
     bool mic_muted_ = false;
+    // What the call volume replaced, to put back when the call leaves the device.
+    std::vector<alsa::SavedVolume> saved_volume_;
+    int saved_card_ = 0;
     const routing::Endpoint* active_rx_ = nullptr;
     const routing::Endpoint* active_tx_ = nullptr;
     alsa::PcmHandle pcm_rx_;
