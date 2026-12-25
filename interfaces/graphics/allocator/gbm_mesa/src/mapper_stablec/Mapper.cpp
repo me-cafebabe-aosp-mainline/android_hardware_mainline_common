@@ -928,7 +928,8 @@ AIMapper_Error GbmMesaMapperV5::setStandardMetadata(buffer_handle_t _Nonnull buf
 
     StandardMetadataType metadataTypeEnum = static_cast<StandardMetadataType>(standardMetadataType);
     std::string metadataTypeName = toString(metadataTypeEnum);
-    log_v("Setting metadata type: %s (%ld), size: %zu", metadataTypeName.c_str(), standardMetadataType, metadataSize);
+    log_v("Setting metadata type: %s (%" PRId64 "), size: %zu", metadataTypeName.c_str(),
+          standardMetadataType, metadataSize);
 
     auto apply = [&]<StandardMetadataType T>(auto&& value) -> AIMapper_Error {
         if constexpr (T == StandardMetadataType::DATASPACE) {
