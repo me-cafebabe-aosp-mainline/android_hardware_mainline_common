@@ -23,6 +23,7 @@
 #include <syscall.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <mutex>
 #include <unordered_map>
 
@@ -204,8 +205,11 @@ unsigned int gralloc_gm_get_gbm_flags_from_android_usage(int usage, int android_
     if ((flags & GBM_BO_USE_SCANOUT) &&
         !(gbm_format == GBM_FORMAT_XRGB8888 || gbm_format == GBM_FORMAT_XBGR8888 ||
           (gralloc_gm_use_ycbcr_p010_linear() && gbm_format == GBM_FORMAT_P010))) {
-        log_w("We added GBM_BO_USE_SCANOUT but using unsupported format (%d).\n" \
-              "This may cause an issue if the flags has GBM_BO_USE_WRITE.", android_format);
+        static std::atomic_flag warned;
+        if (!warned.test_and_set())
+            log_w("We added GBM_BO_USE_SCANOUT but using unsupported format (%d).\n"
+                  "This may cause an issue if the flags has GBM_BO_USE_WRITE.",
+                  android_format);
     }
 
     return flags;

@@ -434,7 +434,7 @@ AIMapper_Error GbmMesaMapperV5::importBuffer(
     }
 
     // Import buffer into GBM
-    log_i("Importing buffer to GBM...");
+    log_v("Importing buffer to GBM...");
     int ret = gralloc_gm_buffer_import(importedBufferHandle);
     if (ret) {
         log_i("do gralloc_gm_buffer_import failed, ret=%d", ret);
