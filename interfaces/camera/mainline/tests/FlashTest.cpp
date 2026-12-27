@@ -96,6 +96,12 @@ class FlashTest : public ::testing::Test {
     std::vector<TorchModeStatus> statuses_;
 };
 
+TEST_F(FlashTest, StartsOff) {
+    EXPECT_EQ(white_->load(), 0);
+    EXPECT_EQ(yellow_->load(), 0);
+    EXPECT_TRUE(statuses_.empty());
+}
+
 TEST_F(FlashTest, Torch) {
     EXPECT_EQ(flash_->max_level(), 100);
     EXPECT_EQ(flash_->torch_level(), flash_->default_level());

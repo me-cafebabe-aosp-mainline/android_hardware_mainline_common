@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <linux/videodev2.h>
+
 #include <map>
 
 #include <gtest/gtest.h>
@@ -59,6 +61,39 @@ TEST_F(DevicePropertiesTest, FlashLed) {
     EXPECT_EQ(Load({"b"}).flash_led, std::vector<std::string>{});
     EXPECT_FALSE(Load({"c"}).flash_led.has_value());
     EXPECT_FALSE(Load({"d"}).flash_led.has_value());
+}
+
+TEST_F(DevicePropertiesTest, CaptureEntity) {
+    values_["vendor.camera.device.a.capture_entity"] = "fimc.0.capture";
+    EXPECT_EQ(Load({"a"}).capture_entity, "fimc.0.capture");
+    EXPECT_FALSE(Load({"b"}).capture_entity.has_value());
+
+    values_["vendor.camera.device.a.capture_format"] = "YU12";
+    EXPECT_EQ(Load({"a"}).capture_format, uint32_t{V4L2_PIX_FMT_YUV420});
+    values_["vendor.camera.device.b.capture_format"] = "YUV420";
+    EXPECT_FALSE(Load({"b"}).capture_format.has_value());
+}
+
+TEST_F(DevicePropertiesTest, Lens) {
+    values_["vendor.camera.device.a.focal_length"] = "3.97";
+    values_["vendor.camera.device.a.aperture"] = "2.65";
+    values_["vendor.camera.device.a.sensor_width"] = "4.6";
+    EXPECT_EQ(Load({"a"}).focal_length, 3.97f);
+    EXPECT_EQ(Load({"a"}).aperture, 2.65f);
+    EXPECT_EQ(Load({"a"}).sensor_width, 4.6f);
+    for (const std::string value : {"0", "-1", "f/2", "nan"}) {
+        values_["vendor.camera.device.b.aperture"] = value;
+        EXPECT_FALSE(Load({"b"}).aperture.has_value()) << value;
+    }
+}
+
+TEST_F(DevicePropertiesTest, StillSize) {
+    values_["vendor.camera.device.a.still_size"] = "3264x2448";
+    EXPECT_EQ(Load({"a"}).still_size, (Size{3264, 2448}));
+    values_["vendor.camera.device.b.still_size"] = "3264";
+    EXPECT_FALSE(Load({"b"}).still_size.has_value());
+    values_["vendor.camera.device.c.still_size"] = "0x2448";
+    EXPECT_FALSE(Load({"c"}).still_size.has_value());
 }
 
 TEST_F(DevicePropertiesTest, EmptySelectorIgnored) {

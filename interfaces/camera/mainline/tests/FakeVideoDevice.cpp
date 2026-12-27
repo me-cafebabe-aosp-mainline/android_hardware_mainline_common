@@ -6,6 +6,7 @@
 #include "tests/FakeVideoDevice.h"
 
 #include <linux/videodev2.h>
+#include <sys/mman.h>
 
 namespace aidl::android::hardware::camera::mainline {
 
@@ -27,8 +28,9 @@ bool FakeVideoDevice::SetControl(uint32_t id, int32_t value) {
 
 Result<CaptureFormat> FakeVideoDevice::SetFormat(uint32_t fourcc, uint32_t width, uint32_t height) {
     if (streaming_) return Error(EBUSY) << "streaming";
-    // Packed 16 bit formats only; enough for the tests.
+    // Planar 4:2:0 and packed 16 bit formats only; enough for the tests.
     CaptureFormat format = {fourcc, width, height, {{width * 2, width * height * 2}}};
+    if (fourcc == V4L2_PIX_FMT_YUV420) format.planes = {{width, width * height * 3 / 2}};
     std::lock_guard<std::mutex> lock(stream_->lock);
     stream_->format = format;
     return format;
@@ -66,6 +68,13 @@ Result<CapturedFrame> FakeVideoDevice::DequeueFrame(std::chrono::milliseconds /*
 
 Result<void> FakeVideoDevice::QueueFrame(uint32_t /*index*/) {
     return {};
+}
+
+Result<::android::base::unique_fd> FakeVideoDevice::ExportBuffer(uint32_t index, uint32_t plane) {
+    if (!streaming_ || index != 0 || plane != 0) return Error(EINVAL) << "no such buffer";
+    ::android::base::unique_fd fd(memfd_create("fake-capture", MFD_CLOEXEC));
+    if (fd.get() < 0) return ::android::base::ErrnoError() << "memfd_create";
+    return fd;
 }
 
 VideoDeviceInfo FakeVideoDevice::UvcInfo(const std::string& name, const std::string& sysfs_device) {

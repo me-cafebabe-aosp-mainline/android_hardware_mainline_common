@@ -8,6 +8,7 @@
 #include <sys/types.h>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -35,6 +36,8 @@ struct MediaPipeline {
         // The stage converts the format (e.g. debayers): its source pad gets
         // the output code instead of the sink's code.
         bool converter = false;
+        // The stage scales: compose on its sink pad, crop on its source pad.
+        bool scaler = false;
     };
 
     // A capture pixel format the pipeline can deliver, and how.
@@ -44,6 +47,9 @@ struct MediaPipeline {
         uint32_t sensor_code = 0;
         // Code to set on the source pads of converting stages, 0 if none.
         uint32_t output_code = 0;
+        // Sizes a scaling stage makes of the sensor's `full_size` frames.
+        std::vector<FrameSize> scaled_sizes = {};
+        FrameSize full_size = {};
     };
 
     std::string media_path;
@@ -55,6 +61,9 @@ struct MediaPipeline {
     std::vector<Hop> hops;
     std::string video_node;
     std::vector<Format> formats;
+    // Sizes of the sensor's JPEG still capture, when it was left out of the
+    // formats the camera streams in.
+    std::vector<FrameSize> still_sizes;
     // V4L2 flash sub-devices linked to the sensor (ancillary links).
     std::vector<std::string> flash_subdevs;
 
@@ -74,10 +83,16 @@ struct MediaCamera {
 // video node for each. Sensors without a usable pipeline are logged and come
 // back with an empty `pipeline`. With `software_isp`, raw Bayer only sensors
 // get a pipeline delivering raw formats the software ISP reads, when no path
-// processes their data. Without `mbus_jpeg`, JPEG_1X8 is not offered.
-std::vector<MediaCamera> DiscoverMediaCameras(MediaDevice* media, const DeviceOpeners& open,
-                                              bool software_isp = false,
-                                              bool mbus_jpeg = true);
+// processes their data. Without `mbus_jpeg`, JPEG_1X8 is only
+// offered as a still capture (MediaPipeline::still_sizes).
+// `capture_entity` names the video node entity to prefer for a sensor entity,
+// empty for none. `capture_format` names a pixel format the video node
+// converts a sensor's YUV / RGB data to, 0 for none.
+std::vector<MediaCamera> DiscoverMediaCameras(
+        MediaDevice* media, const DeviceOpeners& open, bool software_isp = false,
+        bool mbus_jpeg = true,
+        const std::function<std::string(const std::string&)>& capture_entity = nullptr,
+        const std::function<uint32_t(const std::string&)>& capture_format = nullptr);
 
 // The pixel formats a media bus code can be captured as, ordered by
 // preference; empty when unknown.

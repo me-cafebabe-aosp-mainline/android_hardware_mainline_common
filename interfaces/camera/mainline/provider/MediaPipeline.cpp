@@ -156,7 +156,7 @@ class VideoFormatCache {
 // without a converting stage.
 std::vector<FormatDescription> EvaluateFormats(MediaPipeline* pipeline, SubDevice* sensor,
                                                const DeviceOpeners& open, VideoFormatCache* cache,
-                                               bool raw, bool mbus_jpeg) {
+                                               bool raw, bool mbus_jpeg, uint32_t preferred) {
     // (sensor code, output code at the converters, code at the video node)
     std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> candidates;
     // Use the sensor's active media-bus format first: some sensors enumerate
@@ -181,10 +181,12 @@ std::vector<FormatDescription> EvaluateFormats(MediaPipeline* pipeline, SubDevic
     }
     // A still capture mode is the only one with the largest size, so planning
     // picks it and the session never gets a frame.
+    bool jpeg_still = false;
     if (!mbus_jpeg) {
-        sensor_codes.erase(std::remove(sensor_codes.begin(), sensor_codes.end(),
-                                       static_cast<uint32_t>(MEDIA_BUS_FMT_JPEG_1X8)),
-                           sensor_codes.end());
+        const auto jpeg = std::remove(sensor_codes.begin(), sensor_codes.end(),
+                                      static_cast<uint32_t>(MEDIA_BUS_FMT_JPEG_1X8));
+        jpeg_still = !raw && jpeg != sensor_codes.end();
+        sensor_codes.erase(jpeg, sensor_codes.end());
     }
     const auto converter = std::find_if(pipeline->hops.begin(), pipeline->hops.end(),
                                         [](const auto& hop) { return hop.converter; });
@@ -209,13 +211,30 @@ std::vector<FormatDescription> EvaluateFormats(MediaPipeline* pipeline, SubDevic
         }
     }
 
+    if (candidates.empty()) return {};
+    bool scales = false;
+    for (auto& hop : pipeline->hops) {
+        if (raw || hop.sink_subdev.empty()) continue;
+        auto stage = open.subdev(hop.sink_subdev);
+        if (!stage.ok()) continue;
+        hop.scaler = (*stage)->HasSelection(hop.sink_pad, V4L2_SEL_TGT_COMPOSE) &&
+                     (*stage)->HasSelection(hop.source_pad, V4L2_SEL_TGT_CROP);
+        scales |= hop.scaler;
+    }
+
     std::vector<FormatDescription> formats;
     for (const auto& [sensor_code, output_code, final_code] : candidates) {
         // What the video node makes of the code, cross-checked with what the
         // code can mean when the driver does not filter by media bus code.
-        const std::vector<uint32_t> known = PixelFormatsForMbusCode(final_code);
+        std::vector<uint32_t> known = PixelFormatsForMbusCode(final_code);
         const auto* node_formats = cache->Formats(pipeline->video_node, final_code);
         if (node_formats == nullptr) return {};
+        if (!raw && IsProcessedPixelFormat(preferred) &&
+            (known.empty() || !IsCompressedPixelFormat(known.front())) &&
+            std::any_of(node_formats->begin(), node_formats->end(),
+                        [preferred](const auto& format) { return format.fourcc == preferred; })) {
+            known = {preferred};
+        }
         for (const auto& format : *node_formats) {
             if (raw ? !IsIspPixelFormat(format.fourcc) : !IsProcessedPixelFormat(format.fourcc)) {
                 continue;
@@ -234,8 +253,41 @@ std::vector<FormatDescription> EvaluateFormats(MediaPipeline* pipeline, SubDevic
                 if (size.intervals.empty()) size.intervals.push_back(kDefaultInterval);
             }
             if (description.sizes.empty()) continue;
-            pipeline->formats.push_back({format.fourcc, sensor_code, output_code});
+            MediaPipeline::Format entry{format.fourcc, sensor_code, output_code};
+            if (scales && !IsCompressedPixelFormat(format.fourcc)) {
+                entry.full_size = *std::max_element(
+                        description.sizes.begin(), description.sizes.end(),
+                        [](const auto& a, const auto& b) { return a.Area() < b.Area(); });
+                for (const auto& standard : kStandardFrameSizes) {
+                    const FrameSize& full = entry.full_size;
+                    if (standard.width >= full.width ||
+                        uint64_t{standard.width} * full.height !=
+                                uint64_t{standard.height} * full.width ||
+                        std::any_of(description.sizes.begin(), description.sizes.end(),
+                                    [&standard](const auto& size) {
+                                        return size.width == standard.width &&
+                                               size.height == standard.height;
+                                    })) {
+                        continue;
+                    }
+                    entry.scaled_sizes.push_back({standard.width, standard.height, full.intervals});
+                }
+                description.sizes.insert(description.sizes.end(), entry.scaled_sizes.begin(),
+                                         entry.scaled_sizes.end());
+            }
+            pipeline->formats.push_back(std::move(entry));
             formats.push_back(std::move(description));
+        }
+    }
+
+    if (jpeg_still && converter == pipeline->hops.end() && !formats.empty()) {
+        const auto* node_formats = cache->Formats(pipeline->video_node, MEDIA_BUS_FMT_JPEG_1X8);
+        if (node_formats != nullptr &&
+            std::any_of(node_formats->begin(), node_formats->end(),
+                        [](const auto& format) { return format.fourcc == V4L2_PIX_FMT_JPEG; })) {
+            pipeline->formats.push_back({V4L2_PIX_FMT_JPEG, MEDIA_BUS_FMT_JPEG_1X8});
+            pipeline->still_sizes =
+                    sensor->EnumerateSizes(pipeline->sensor_pad, MEDIA_BUS_FMT_JPEG_1X8);
         }
     }
     return formats;
@@ -309,8 +361,10 @@ std::vector<uint32_t> PixelFormatsForMbusCode(uint32_t code) {
     }
 }
 
-std::vector<MediaCamera> DiscoverMediaCameras(MediaDevice* media, const DeviceOpeners& open,
-                                              bool software_isp, bool mbus_jpeg) {
+std::vector<MediaCamera> DiscoverMediaCameras(
+        MediaDevice* media, const DeviceOpeners& open, bool software_isp, bool mbus_jpeg,
+        const std::function<std::string(const std::string&)>& capture_entity,
+        const std::function<uint32_t(const std::string&)>& capture_format) {
     const MediaTopology& topology = media->Topology();
     std::vector<MediaCamera> cameras;
     VideoFormatCache cache(open);
@@ -344,6 +398,9 @@ std::vector<MediaCamera> DiscoverMediaCameras(MediaDevice* media, const DeviceOp
             }
         }
 
+        const std::string wanted = capture_entity ? capture_entity(sensor.name) : "";
+        const uint32_t preferred = capture_format ? capture_format(sensor.name) : 0;
+
         // The best path delivering processed (or, with `raw`, raw) formats.
         auto pick = [&](bool raw) {
             std::shared_ptr<MediaPipeline> best;
@@ -356,18 +413,20 @@ std::vector<MediaCamera> DiscoverMediaCameras(MediaDevice* media, const DeviceOp
                 pipeline->sensor_entity = sensor.name;
                 pipeline->sensor_subdev = sensor.devnode;
                 auto formats = EvaluateFormats(pipeline.get(), sensor_device->get(), open, &cache,
-                                               raw, mbus_jpeg);
+                                               raw, mbus_jpeg, preferred);
                 LOG(VERBOSE) << what << ": path to " << pipeline->video_node << " with "
                              << pipeline->hops.size() << " link(s): " << formats.size()
                              << " usable " << (raw ? "raw " : "") << "format(s)";
                 if (formats.empty()) continue;
                 ++usable;
 
-                // Most formats, then the shortest path, then the one closest
-                // to being set up already.
-                const auto score = [](const MediaPipeline& p, size_t count) {
-                    return std::make_tuple(count, -static_cast<int64_t>(p.hops.size()),
-                                           EnabledLinks(p));
+                // The wanted video node, then the wanted format, then most
+                // formats, then the shortest path, then the one closest to
+                // being set up already.
+                const auto score = [&wanted, preferred](const MediaPipeline& p, size_t count) {
+                    return std::make_tuple(p.hops.back().sink_entity == wanted,
+                                           p.FindFormat(preferred) != nullptr, count,
+                                           -static_cast<int64_t>(p.hops.size()), EnabledLinks(p));
                 };
                 if (best == nullptr ||
                     score(*pipeline, formats.size()) > score(*best, camera.formats.size())) {
@@ -394,6 +453,13 @@ std::vector<MediaCamera> DiscoverMediaCameras(MediaDevice* media, const DeviceOp
                                              : "raw Bayer only, software ISP disabled")
                       << ", skipped";
         } else {
+            if (!wanted.empty() && best->hops.back().sink_entity != wanted) {
+                LOG(WARNING) << what << ": no usable path to \"" << wanted << "\"";
+            }
+            if (preferred != 0 && best->FindFormat(preferred) == nullptr) {
+                LOG(WARNING) << what << ": " << best->video_node << " does not capture "
+                             << FourccToString(preferred);
+            }
             LOG(INFO) << what << ": captured from " << best->video_node << " through "
                       << best->hops.size() - 1 << " stage(s)";
             best->flash_subdevs = LinkedFlashes(topology, sensor.id);

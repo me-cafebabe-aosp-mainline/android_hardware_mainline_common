@@ -8,7 +8,9 @@
 #include "session/PipelineController.h"
 
 #include <linux/media.h>
+#include <linux/videodev2.h>
 
+#include <algorithm>
 #include <cerrno>
 
 #include <android-base/logging.h>
@@ -36,8 +38,17 @@ Result<std::unique_ptr<PipelineController>> PipelineController::Open(
     if (!media.ok()) return media.error();
     auto sensor = open.subdev(pipeline->sensor_subdev);
     if (!sensor.ok()) return sensor.error();
-    return std::unique_ptr<PipelineController>(new PipelineController(
+    std::unique_ptr<PipelineController> controller(new PipelineController(
             std::move(pipeline), open, std::move(*media), std::move(*sensor)));
+    if (auto result = controller->EnableLinks(); !result.ok()) return result.error();
+    controller->controls_.Add(controller->sensor_.get());
+    for (const auto& hop : controller->pipeline_->hops) {
+        if (hop.sink_subdev.empty()) continue;
+        auto stage = controller->Stage(hop.sink_subdev);
+        if (!stage.ok()) return stage.error();
+        controller->controls_.Add(*stage);
+    }
+    return controller;
 }
 
 PipelineController::PipelineController(std::shared_ptr<const MediaPipeline> pipeline,
@@ -94,9 +105,15 @@ Result<Size> PipelineController::Configure(uint32_t fourcc, Size size) {
     media_ = std::move(*media);
     if (auto result = EnableLinks(); !result.ok()) return result.error();
 
-    auto current = sensor_->SetFormat(pipeline_->sensor_pad,
-                                      {format->sensor_code, static_cast<uint32_t>(size.width),
-                                       static_cast<uint32_t>(size.height)});
+    const uint32_t width = static_cast<uint32_t>(size.width);
+    const uint32_t height = static_cast<uint32_t>(size.height);
+    const bool scaled =
+            std::any_of(format->scaled_sizes.begin(), format->scaled_sizes.end(),
+                        [&](const auto& s) { return s.width == width && s.height == height; });
+
+    auto current = sensor_->SetFormat(
+            pipeline_->sensor_pad, {format->sensor_code, scaled ? format->full_size.width : width,
+                                    scaled ? format->full_size.height : height});
     if (!current.ok()) return current.error();
     MbusFormat stream = *current;
     LOG(DEBUG) << pipeline_->sensor_entity << ": 0x" << std::hex << stream.code << std::dec << " "
@@ -113,7 +130,26 @@ Result<Size> PipelineController::Configure(uint32_t fourcc, Size size) {
 
         const uint32_t code =
                 hop.converter && format->output_code != 0 ? format->output_code : sink->code;
-        auto source = (*stage)->SetFormat(hop.source_pad, {code, sink->width, sink->height});
+        uint32_t out_width = sink->width;
+        uint32_t out_height = sink->height;
+        if (hop.scaler) {
+            const auto scale_to = [&](uint32_t to_width, uint32_t to_height) -> Result<void> {
+                auto composed = (*stage)->SetSelection(hop.sink_pad, V4L2_SEL_TGT_COMPOSE, to_width,
+                                                       to_height);
+                if (!composed.ok()) return composed;
+                return (*stage)->SetSelection(hop.source_pad, V4L2_SEL_TGT_CROP, to_width,
+                                              to_height);
+            };
+            auto result = scale_to(scaled ? width : out_width, scaled ? height : out_height);
+            if (result.ok() && scaled) {
+                out_width = width;
+                out_height = height;
+            } else if (!result.ok()) {
+                LOG(WARNING) << hop.sink_entity << ": not scaling: " << result.error().message();
+                if (scaled) (void)scale_to(out_width, out_height);
+            }
+        }
+        auto source = (*stage)->SetFormat(hop.source_pad, {code, out_width, out_height});
         if (!source.ok()) {
             // Some stages derive their source format from the sink.
             LOG(DEBUG) << source.error().message();

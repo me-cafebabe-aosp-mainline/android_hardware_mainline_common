@@ -7,11 +7,14 @@
 
 #include "Properties.h"
 
+#include <linux/videodev2.h>
+
 #include <algorithm>
 #include <sstream>
 
 #include <android-base/logging.h>
 #include <android-base/parsebool.h>
+#include <android-base/parsedouble.h>
 #include <android-base/parseint.h>
 #include <android-base/properties.h>
 #include <android-base/strings.h>
@@ -55,6 +58,12 @@ std::optional<int> ParseBlackLevel(const std::string& value) {
     return level;
 }
 
+std::optional<float> ParsePositiveFloat(const std::string& value) {
+    float result;
+    if (!::android::base::ParseFloat(value, &result) || !(result > 0)) return std::nullopt;
+    return result;
+}
+
 std::optional<std::vector<std::string>> ParseLedNames(const std::string& value) {
     if (value == "none") return std::vector<std::string>{};
     std::vector<std::string> names;
@@ -64,6 +73,25 @@ std::optional<std::vector<std::string>> ParseLedNames(const std::string& value) 
         names.push_back(std::move(name));
     }
     return names;
+}
+
+std::optional<Size> ParseSize(const std::string& value) {
+    const auto parts = ::android::base::Split(value, "x");
+    Size size;
+    if (parts.size() != 2 || !::android::base::ParseInt(parts[0], &size.width, 1) ||
+        !::android::base::ParseInt(parts[1], &size.height, 1)) {
+        return std::nullopt;
+    }
+    return size;
+}
+
+std::optional<std::string> ParseString(const std::string& value) {
+    return value;
+}
+
+std::optional<uint32_t> ParseFourcc(const std::string& value) {
+    if (value.size() != 4) return std::nullopt;
+    return v4l2_fourcc(value[0], value[1], value[2], value[3]);
 }
 
 // Sets `field` from the property `key` of the selector at `prefix` with
@@ -135,6 +163,12 @@ Properties::DeviceProperties Properties::LoadDeviceProperties(
         Merge(&merged.advertise_rgb, prefix, "advertise_rgb", get, ParseOptionalBool);
         Merge(&merged.flash_led, prefix, "flash_led", get, ParseLedNames);
         Merge(&merged.black_level, prefix, "black_level", get, ParseBlackLevel);
+        Merge(&merged.focal_length, prefix, "focal_length", get, ParsePositiveFloat);
+        Merge(&merged.aperture, prefix, "aperture", get, ParsePositiveFloat);
+        Merge(&merged.sensor_width, prefix, "sensor_width", get, ParsePositiveFloat);
+        Merge(&merged.capture_entity, prefix, "capture_entity", get, ParseString);
+        Merge(&merged.capture_format, prefix, "capture_format", get, ParseFourcc);
+        Merge(&merged.still_size, prefix, "still_size", get, ParseSize);
     }
     return merged;
 }

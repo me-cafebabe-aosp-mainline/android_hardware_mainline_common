@@ -16,6 +16,7 @@
 #include <vector>
 
 #include <android-base/result.h>
+#include <android-base/unique_fd.h>
 
 #include "v4l2/Controls.h"
 
@@ -36,6 +37,17 @@ struct FrameSize {
     std::vector<Fraction> intervals;
 
     uint64_t Area() const { return static_cast<uint64_t>(width) * height; }
+};
+
+// Frame sizes offered where hardware takes a range of them: drivers reporting a
+// continuous / stepwise range, and scaling stages.
+inline constexpr struct {
+    uint32_t width;
+    uint32_t height;
+} kStandardFrameSizes[] = {
+        {160, 120},   {176, 144},   {320, 240},   {352, 288},   {640, 360},
+        {640, 480},   {800, 600},   {1024, 768},  {1280, 720},  {1280, 960},
+        {1600, 1200}, {1920, 1080}, {2560, 1440}, {3840, 2160},
 };
 
 struct FormatDescription {
@@ -134,6 +146,10 @@ class VideoDevice : public ControlDevice {
             std::chrono::milliseconds timeout) = 0;
     // Hands a dequeued buffer back to the driver.
     virtual ::android::base::Result<void> QueueFrame(uint32_t index) = 0;
+    // A dma-buf of one plane of a capture buffer. Only while streaming; the
+    // contents are stable between DequeueFrame() and QueueFrame().
+    virtual ::android::base::Result<::android::base::unique_fd> ExportBuffer(uint32_t index,
+                                                                             uint32_t plane) = 0;
 };
 
 // Opens video nodes. A parameter wherever the unit tests need a fake.

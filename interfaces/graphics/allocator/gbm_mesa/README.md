@@ -24,6 +24,7 @@ Add packages to `PRODUCT_PACKAGES`, and build the code with AOSP.
 | `vendor.gralloc.device` | The DRM node to allocate on, `/dev/dri/renderD128` by default. Point it at the primary node of the display (`/dev/dri/card0`) when the display and the GPU are separate devices: Mesa then renders on the GPU through kmsro and allocates scanout buffers on the display, so the display can always import them. The allocator drops DRM master after opening the node, so the composer can still take it |
 | `vendor.gralloc.scanout_linear` | `true` allocates the buffers for scanout as linear, for a display that is on another device than the allocation and cannot use the modifiers of the GPU |
 | `vendor.gralloc.ycbcr_420_888_nv12` | `true` backs `YCbCr_420_888` buffers with semi-planar NV12 in a single linear R8 buffer instead of the default planar I420 layout |
+| `vendor.gralloc.ycbcr_420_888_nv12_encoder` | `true` does the same, but only for buffers with the `VIDEO_ENCODER` usage, for an encoder that takes NV12 on a device where the display or the GPU needs I420 |
 | `vendor.gralloc.ycbcr_p010_linear` | `true` backs `YCBCR_P010` buffers with semi-planar P010 in a single linear R8 buffer, with rows aligned to 256 bytes |
 
 ## Handle ABI

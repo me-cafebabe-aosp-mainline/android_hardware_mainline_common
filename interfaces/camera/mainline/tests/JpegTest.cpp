@@ -142,6 +142,28 @@ TEST(WriteJpegTest, NoThumbnail) {
     EXPECT_TRUE(workspace.thumbnail_jpeg.empty());
 }
 
+TEST(WriteJpegTest, KeepsAnEncodedSource) {
+    const I420Image source = Uniform(64, 48, 120, 128, 128, true);
+    std::vector<uint8_t> encoded(64 * 1024);
+    encoded.resize(EncodeJpeg(source, 100, {}, encoded.data(), encoded.size()));
+    ASSERT_GT(encoded.size(), 4u);
+    const std::vector<uint8_t> tail(encoded.begin() + 2, encoded.end());
+    JpegWorkspace workspace;
+    std::vector<uint8_t> buffer(64 * 1024, 0);
+    auto write = [&](const Rect& region) {
+        return WriteJpeg(source, region, {64, 48}, Metadata(), JpegContext{}, buffer.data(),
+                         buffer.size(), &workspace, &encoded);
+    };
+
+    ASSERT_TRUE(write({0, 0, 64, 48}));
+    EXPECT_TRUE(Contains(buffer.data(), buffer.size(), tail));
+    EXPECT_TRUE(Contains(buffer.data(), buffer.size(), {'E', 'x', 'i', 'f', 0, 0}));
+
+    std::fill(buffer.begin(), buffer.end(), 0);
+    ASSERT_TRUE(write({16, 12, 32, 24}));
+    EXPECT_FALSE(Contains(buffer.data(), buffer.size(), tail));
+}
+
 TEST(WriteJpegTest, BufferTooSmall) {
     const I420Image source = Uniform(640, 480, 120, 128, 128, true);
     JpegWorkspace workspace;

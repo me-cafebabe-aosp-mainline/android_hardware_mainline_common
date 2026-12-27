@@ -44,6 +44,9 @@ struct CameraCandidate {
     bool facing_known = false;
     // ANDROID_SENSOR_ORIENTATION.
     int rotation = 0;
+    // Of the sensor, or of the capture node without a media controller.
+    FocusControls focus;
+    ImageControls image;
     // See Properties::prefer_rgb / advertise_rgb.
     bool prefer_rgb = false;
     bool advertise_rgb = false;
@@ -89,7 +92,7 @@ std::vector<CameraCandidate> ProbeMediaDevice(const Properties& properties, Medi
 // Selectors of a sensor behind a media controller, most specific first:
 //   sensor entity "ov5675_2-0036"
 //   sensor model  "ov5675"
-std::vector<std::string> MediaSelectors(const MediaPipeline& pipeline);
+std::vector<std::string> MediaSelectors(const std::string& sensor_entity);
 
 // Builds a camera from an opened capture node, or returns nullopt (and logs
 // why) when the node is not usable as a camera. `hwdb` may be null.

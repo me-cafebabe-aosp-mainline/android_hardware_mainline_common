@@ -19,6 +19,7 @@ drivers that deviate from the ABI.
 | `IioDevice.*`     | One `iio:deviceN`: channel probing, sensor creation, buffer/poll data path |
 | `IioSensor.*`     | One Android sensor: `SensorInfo` derivation, value conversion, filtering  |
 | `IioChannel.*`    | Scan element (`_type`, `_index`) parsing, scan layout, raw decoding       |
+| `IioThresholdEvents.*` | Reads the threshold events of a proximity channel                    |
 | `IioTrigger.*`    | Trigger discovery (driver triggers) and hrtimer trigger creation          |
 | `IioTypes.*`      | Attribute name parsing, channel group → sensor type mapping, units, quirks |
 
@@ -92,6 +93,14 @@ hardware configuration):
   (`qcom-smgr-prox`) are converted to cm.
 * **Wake-up**: proximity sensors are wake-up sensors by default
   (`wake_up = false` to change).
+  Polling stops while the system is suspended, so a polled sensor cannot wake
+  it. With `threshold_events = true` the backend enables the driver's
+  `events/in_proximity_thresh_either_en` while the sensor is active and takes
+  near/far from the event direction. The driver has to provide a fitting
+  threshold and arm its interrupt for wake-up. The sensor then stays powered
+  in suspend for as long as an app listens to it. If the event cannot be used,
+  the sensor is polled. The other sensors of the device are polled too, not
+  read through the buffer.
 
 ## Data path
 
@@ -176,6 +185,7 @@ Every key is available as property `vendor.sensors.<key>` or in
 | `iio.<device>[.<type>].mount_matrix`  | `a, b, c; d, e, f; g, h, i`                                  |
 | `iio.<device>[.<type>].proximity_near_level` | Raw count above which an object is "near"             |
 | `iio.<device>[.<type>].wake_up`       | Override the wake-up flag                                    |
+| `iio.<device>[.<type>].threshold_events` | Proximity: use the driver's threshold event instead of polling, default false |
 
 ## Kernel requirements
 

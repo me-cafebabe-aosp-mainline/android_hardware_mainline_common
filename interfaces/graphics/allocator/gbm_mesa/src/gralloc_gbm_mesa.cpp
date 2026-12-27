@@ -86,9 +86,11 @@ int gralloc_gbm_device_init() {
 // in <mesa_dir>/src/gbm/backends/dri/gbm_dri.c
 // The DRI supported formats can be found at dri2_format_table[]
 // in <mesa_dir>/src/gallium/frontends/dri/dri_helpers.c
-bool gralloc_gm_use_ycbcr_420_888_nv12() {
+bool gralloc_gm_use_ycbcr_420_888_nv12(uint32_t android_usage) {
     static const bool enabled = property_get_bool(GRALLOC_YCBCR_420_888_NV12_PROP, false);
-    return enabled;
+    static const bool encoder_enabled =
+            property_get_bool(GRALLOC_YCBCR_420_888_NV12_ENCODER_PROP, false);
+    return enabled || (encoder_enabled && (android_usage & GRALLOC_USAGE_HW_VIDEO_ENCODER));
 }
 
 bool gralloc_gm_use_ycbcr_p010_linear() {
@@ -96,7 +98,7 @@ bool gralloc_gm_use_ycbcr_p010_linear() {
     return enabled;
 }
 
-uint32_t gralloc_gm_android_format_to_gbm_format(uint32_t android_format)
+uint32_t gralloc_gm_android_format_to_gbm_format(uint32_t android_format, uint32_t android_usage)
 {
     uint32_t fmt;
 
@@ -141,7 +143,8 @@ uint32_t gralloc_gm_android_format_to_gbm_format(uint32_t android_format)
         fmt = GBM_FORMAT_YUV422;
         break;
     case HAL_PIXEL_FORMAT_YCbCr_420_888:
-        fmt = gralloc_gm_use_ycbcr_420_888_nv12() ? GBM_FORMAT_NV12 : GBM_FORMAT_YUV420;
+        fmt = gralloc_gm_use_ycbcr_420_888_nv12(android_usage) ? GBM_FORMAT_NV12
+                                                               : GBM_FORMAT_YUV420;
         break;
     case HAL_PIXEL_FORMAT_YCrCb_420_SP:
         fmt = GBM_FORMAT_YUV420;
@@ -173,7 +176,7 @@ uint32_t gralloc_gm_android_format_to_gbm_format(uint32_t android_format)
 unsigned int gralloc_gm_get_gbm_flags_from_android_usage(int usage, int android_format)
 {
     unsigned int flags = 0;
-    uint32_t gbm_format = gralloc_gm_android_format_to_gbm_format(android_format);
+    uint32_t gbm_format = gralloc_gm_android_format_to_gbm_format(android_format, usage);
 
     if (usage & (GRALLOC_USAGE_SW_READ_OFTEN | GRALLOC_USAGE_SW_WRITE_OFTEN))
         flags |= GBM_BO_USE_LINEAR;
@@ -311,7 +314,7 @@ int gralloc_gm_get_bytes_per_pixel_from_gbm_format(int gbm_format) {
 }
 
 int gralloc_gm_get_bytes_per_pixel_from_android_format(int android_format) {
-    int gbm_format = gralloc_gm_android_format_to_gbm_format(android_format);
+    int gbm_format = gralloc_gm_android_format_to_gbm_format(android_format, 0);
     return gralloc_gm_get_bytes_per_pixel_from_gbm_format(gbm_format);
 }
 
@@ -505,7 +508,7 @@ int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_st
         return -EINVAL;
     }
 
-    int format = gralloc_gm_android_format_to_gbm_format(handle->format);
+    int format = gralloc_gm_android_format_to_gbm_format(handle->format, handle->usage);
     int flags = gralloc_gm_get_gbm_flags_from_android_usage(handle->usage, handle->format);
     int width, height;
 
@@ -539,7 +542,7 @@ int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_st
     if (gralloc_gm_get_yuv420_backing_size(handle->format, handle->width, handle->height,
                                            &yuv_width, &yuv_height)) {
         format = GBM_FORMAT_R8;
-        if (gralloc_gm_use_ycbcr_420_888_nv12()) flags |= GBM_BO_USE_LINEAR;
+        if (gralloc_gm_use_ycbcr_420_888_nv12(handle->usage)) flags |= GBM_BO_USE_LINEAR;
         width = yuv_width;
         height = yuv_height;
     }
@@ -761,7 +764,7 @@ int gralloc_gbm_bo_lock_ycbcr(buffer_handle_t handle,
 
     switch (hnd->format) {
     case HAL_PIXEL_FORMAT_YCbCr_420_888:
-        if (!gralloc_gm_use_ycbcr_420_888_nv12()) {
+        if (!gralloc_gm_use_ycbcr_420_888_nv12(hnd->usage)) {
             log_e("Can not lock buffer, invalid format: 0x%x", hnd->format);
             return -EINVAL;
         }
@@ -899,7 +902,7 @@ int gralloc_gm_buffer_import(buffer_handle_t buffer_handle) {
         return -EINVAL;
     }
 
-    int format = gralloc_gm_android_format_to_gbm_format(handle->format);
+    int format = gralloc_gm_android_format_to_gbm_format(handle->format, handle->usage);
     if (format == 0) {
         log_e("Unsupported format: %d", handle->format);
         return -EINVAL;

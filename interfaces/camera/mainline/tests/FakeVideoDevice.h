@@ -56,6 +56,10 @@ class FakeVideoDevice : public VideoDevice {
         if (it == ranges_.end()) return std::nullopt;
         return it->second;
     }
+    std::vector<ControlMenuItem> GetControlMenu(uint32_t id) override {
+        auto it = menus_.find(id);
+        return it != menus_.end() ? it->second : std::vector<ControlMenuItem>{};
+    }
 
     ::android::base::Result<CaptureFormat> SetFormat(uint32_t fourcc, uint32_t width,
                                                      uint32_t height) override;
@@ -65,9 +69,12 @@ class FakeVideoDevice : public VideoDevice {
     bool IsStreaming() const override { return streaming_; }
     ::android::base::Result<CapturedFrame> DequeueFrame(std::chrono::milliseconds timeout) override;
     ::android::base::Result<void> QueueFrame(uint32_t index) override;
+    ::android::base::Result<::android::base::unique_fd> ExportBuffer(uint32_t index,
+                                                                     uint32_t plane) override;
 
     std::map<uint32_t, int32_t>& controls() { return controls_; }
     std::map<uint32_t, ControlRange>& ranges() { return ranges_; }
+    std::map<uint32_t, std::vector<ControlMenuItem>>& menus() { return menus_; }
 
     // A UVC like capture node: "videoN" of a USB camera.
     static VideoDeviceInfo UvcInfo(const std::string& name, const std::string& sysfs_device);
@@ -81,6 +88,7 @@ class FakeVideoDevice : public VideoDevice {
     std::shared_ptr<Stream> stream_;
     std::map<uint32_t, int32_t> controls_;
     std::map<uint32_t, ControlRange> ranges_;
+    std::map<uint32_t, std::vector<ControlMenuItem>> menus_;
     bool streaming_ = false;
     // The frame handed out last, kept alive until the next one.
     std::vector<uint8_t> current_;

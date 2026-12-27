@@ -86,8 +86,12 @@ void CameraDevice::Disconnect() {
     // The torch goes off and is unavailable while the camera is open.
     if (flash_ != nullptr) flash_->Acquire();
     Status status;
+    std::shared_ptr<Scaler> scaler;
+#ifdef HAS_SCALER
+    scaler = CreateScaler();
+#endif
     auto opened = CameraDeviceSession::Create(name_, description_, callback, open_, buffers_(),
-                                              &status, flash_);
+                                              &status, flash_, std::move(scaler));
     if (opened == nullptr) {
         if (flash_ != nullptr) flash_->Release();
         return ToBinderStatus(status);

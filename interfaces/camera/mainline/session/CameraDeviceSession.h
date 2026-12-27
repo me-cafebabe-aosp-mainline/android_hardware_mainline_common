@@ -20,6 +20,7 @@
 #include <android-base/unique_fd.h>
 #include <fmq/AidlMessageQueue.h>
 
+#include "camera_hal_mainline/Scaler.h"
 #include "convert/Image.h"
 #include "device/CameraDescription.h"
 #include "flash/Flash.h"
@@ -44,14 +45,15 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
             std::shared_ptr<device::ICameraDeviceCallback> callback, const DeviceOpeners& open,
             std::shared_ptr<GraphicBuffers> buffers,
             ::aidl::android::hardware::camera::common::Status* status,
-            std::shared_ptr<Flash> flash = nullptr);
+            std::shared_ptr<Flash> flash = nullptr, std::shared_ptr<Scaler> scaler = nullptr);
 
     // Use Create(); public for ndk::SharedRefBase::make() only.
     CameraDeviceSession(std::string name, std::shared_ptr<const CameraDescription> description,
                         std::shared_ptr<device::ICameraDeviceCallback> callback,
                         std::unique_ptr<VideoDevice> device,
                         std::unique_ptr<PipelineController> pipeline,
-                        std::shared_ptr<GraphicBuffers> buffers, std::shared_ptr<Flash> flash);
+                        std::shared_ptr<GraphicBuffers> buffers, std::shared_ptr<Flash> flash,
+                        std::shared_ptr<Scaler> scaler);
     ~CameraDeviceSession() override;
 
     bool IsClosed();
@@ -127,9 +129,9 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
     void LightFlash(bool lit);
     // Returns all buffers of a request with an error.
     void Fail(PendingRequest& request, device::ErrorCode code);
-    // Writes one output; false if the buffer has to be returned with an error.
-    bool WriteOutput(OutputBuffer& output, const I420Image& image, const Rect& region,
-                     const Metadata& settings);
+    // Writes the captured frame to one output; false if the buffer has to be
+    // returned with an error.
+    bool WriteOutput(OutputBuffer& output, const Rect& region, const Metadata& settings);
     device::StreamBuffer ReturnBuffer(OutputBuffer& output, bool ok);
     void SendResult(device::CaptureResult result, const Metadata* metadata);
     void Notify(const std::vector<device::NotifyMsg>& messages);
@@ -140,6 +142,8 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
     const std::shared_ptr<GraphicBuffers> buffers_;
     // May be null.
     const std::shared_ptr<Flash> flash_;
+    // May be null.
+    const std::shared_ptr<Scaler> scaler_;
     std::unique_ptr<MetadataQueue> request_queue_;
     std::unique_ptr<MetadataQueue> result_queue_;
 
@@ -160,8 +164,11 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
     // Only used by the worker thread (and configureStreams(), while the
     // worker is idle).
     CaptureStream capture_;
+    // The captured frame, unless `capture_` kept it.
     I420Image frame_;
     I420Image scratch_;
+    // The JPEG `frame_` was decoded from, when it is a still capture.
+    std::vector<uint8_t> still_;
     JpegContext jpeg_context_;
     JpegWorkspace jpeg_workspace_;
     bool device_lost_ = false;

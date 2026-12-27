@@ -35,8 +35,11 @@ struct JpegContext {
 // `size`, as a JPEG of `size` with EXIF data and thumbnail as the request
 // `settings` ask for, into a BLOB buffer of `buffer_size` bytes. The buffer
 // ends with the camera blob trailer the framework looks for.
+//
+// `encoded_source`: the JPEG `source` was decoded from. It is used as it is when the
+// output is all of it.
 bool WriteJpeg(const I420Image& source, const Rect& region, Size size, const Metadata& settings,
                const JpegContext& context, uint8_t* buffer, size_t buffer_size,
-               JpegWorkspace* workspace);
+               JpegWorkspace* workspace, const std::vector<uint8_t>* encoded_source = nullptr);
 
 }  // namespace aidl::android::hardware::camera::mainline

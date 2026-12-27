@@ -13,12 +13,14 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "IioChannel.h"
 #include "IioSensor.h"
+#include "IioThresholdEvents.h"
 #include "IioTrigger.h"
 
 namespace aidl::android::hardware::sensors::mainline {
@@ -33,7 +35,8 @@ namespace aidl::android::hardware::sensors::mainline {
  *    the device needs one (driver trigger or hrtimer), one reader thread reads
  *    /dev/iio:deviceN and demultiplexes every scan to the active sensors.
  *  - Poll mode: each active sensor periodically reads its "*_raw"/"*_input"
- *    attributes on its own worker thread.
+ *    attributes on its own worker thread. A proximity sensor can use the
+ *    threshold event of its driver instead, see "threshold_events".
  *
  * Buffer mode is preferred whenever every sensor of the device can use it. If
  * enabling the buffer fails, or if the buffer never delivers data (watchdog),
@@ -84,6 +87,7 @@ class IioDevice {
     void StartPollLocked(IioSensor* sensor);
     void StopPoll(std::unique_lock<std::mutex>* lock, IioSensor* sensor);
     void PollSensor(IioSensor* sensor);
+    void PostFromProducer(IioSensor* sensor, const std::optional<Event>& event);
 
     // Sampling rate programming.
     void ApplyRatesLocked();
@@ -107,6 +111,10 @@ class IioDevice {
     bool buffer_failed_ = false;
     PostEventsCallback callback_;
     std::atomic<bool> paused_{false};
+
+    // Poll mode state.
+    std::unique_ptr<IioThresholdEvents> threshold_events_;
+    IioSensor* threshold_events_sensor_ = nullptr;
 
     // Buffer mode state.
     std::unique_ptr<IioTrigger> trigger_;

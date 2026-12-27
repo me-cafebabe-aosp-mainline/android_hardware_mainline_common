@@ -73,6 +73,17 @@ class FakeSubDevice : public SubDevice {
         State().formats[pad] = format;
         return format;
     }
+    bool HasSelection(uint32_t pad, uint32_t target) override {
+        return State().selections.count({pad, target}) != 0;
+    }
+    Result<void> SetSelection(uint32_t pad, uint32_t target, uint32_t width,
+                              uint32_t height) override {
+        if (!HasSelection(pad, target) || State().refuse_selections) {
+            return Error(EINVAL) << "no selection on pad " << pad;
+        }
+        State().selections[{pad, target}] = {width, height};
+        return {};
+    }
     Result<Fraction> SetFrameInterval(uint32_t /*pad*/, const Fraction& interval) override {
         return interval;
     }

@@ -11,6 +11,7 @@
 #include <aidl/android/hardware/common/NativeHandle.h>
 #include <cutils/native_handle.h>
 
+#include "camera_hal_mainline/Scaler.h"
 #include "convert/Image.h"
 
 namespace aidl::android::hardware::camera::mainline {
@@ -32,6 +33,9 @@ class GraphicBuffers {
     // CPU writes.
     virtual std::optional<RgbaDestination> Lock(buffer_handle_t buffer, Size size) = 0;
     virtual void Unlock(buffer_handle_t buffer) = 0;
+    // The memory of a YUV 4:2:0 buffer of `size`, for a Scaler. Nothing when
+    // it is not planar in one dma-buf.
+    virtual std::optional<DmabufImage> DescribeYuv(buffer_handle_t buffer, Size size) = 0;
 };
 
 // The real thing, backed by the device's gralloc mapper.

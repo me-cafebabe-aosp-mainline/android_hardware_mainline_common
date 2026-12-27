@@ -73,6 +73,7 @@ IioSensor::IioSensor(const IioDeviceInfo& device, int32_t handle, const IioSenso
     }
     if (spec_.payload == IioSensorSpec::Payload::kProximity) {
         ResolveProximityNearLevel();
+        ResolveThresholdEvent();
     }
     ApplyConfigOverrides();
 }
@@ -265,6 +266,21 @@ void IioSensor::ResolveProximityNearLevel() {
               << ")";
 }
 
+void IioSensor::ResolveThresholdEvent() {
+    if (!can_poll_ || device_.quirks.proximity_is_distance ||
+        !Settings::Get().GetFirstBool(SettingKeys("threshold_events")).value_or(false)) {
+        return;
+    }
+    const std::string path =
+            device_.sysfs_path + "/events/" + channels_[0]->id.Key() + "_thresh_either_en";
+    if (!sysfs::WriteInt(path, 0)) {
+        PLOG(WARNING) << info_.name << ": no threshold event, polling instead";
+        return;
+    }
+    threshold_event_attribute_ = path;
+    LOG(INFO) << info_.name << ": using the threshold event";
+}
+
 void IioSensor::ApplyConfigOverrides() {
     Settings& settings = Settings::Get();
     auto name = GetSetting("name");
@@ -442,6 +458,12 @@ std::optional<Event> IioSensor::ReadEventFromSysfs(int64_t timestamp_ns) {
         }
     }
     return BuildEvent(values, timestamp_ns);
+}
+
+std::optional<Event> IioSensor::BuildThresholdEvent(bool rising, int64_t timestamp_ns) {
+    proximity_is_near_ = rising;
+    return MakeScalarEvent(info_.sensorHandle, info_.type, timestamp_ns,
+                           rising ? kProximityNearCm : kProximityFarCm);
 }
 
 std::optional<Event> IioSensor::Filter(const Event& event) {

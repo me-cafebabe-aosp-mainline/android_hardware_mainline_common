@@ -91,6 +91,11 @@ class IioSensor {
     // Poll mode: reads the sysfs attributes and builds an event.
     std::optional<Event> ReadEventFromSysfs(int64_t timestamp_ns);
 
+    // Threshold event mode: attribute that enables the event, empty when the
+    // sensor does not use it, and the event for a crossing.
+    const std::string& GetThresholdEventAttribute() const { return threshold_event_attribute_; }
+    std::optional<Event> BuildThresholdEvent(bool rising, int64_t timestamp_ns);
+
     // Applies decimation / on-change filtering. Returns the event to post, or
     // nullopt to drop it. Must be called from the producer thread.
     std::optional<Event> Filter(const Event& event);
@@ -113,6 +118,7 @@ class IioSensor {
     void ApplyConfigOverrides();
     void ResolveMountMatrix();
     void ResolveProximityNearLevel();
+    void ResolveThresholdEvent();
     std::optional<std::string> GetSetting(const std::string& key) const;
     std::vector<std::string> SettingKeys(const std::string& key) const;
 
@@ -133,6 +139,7 @@ class IioSensor {
     // Proximity handling.
     double proximity_near_level_ = 0.0;
     bool proximity_is_near_ = false;
+    std::string threshold_event_attribute_;
 
     // Activation (read from producer threads, written under the device lock).
     std::atomic<bool> active_{false};

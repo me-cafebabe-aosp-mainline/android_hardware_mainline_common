@@ -70,14 +70,17 @@ Soong config variables (namespace `camera_hal_mainline`):
 |--------------------------------|------|---------|
 | `run_as_root`                  | bool | Run the service as root, so that no device node permissions are needed (development only) |
 | `include_all_permission_xmls`  | bool | Ship the feature XMLs of every kind of camera the HAL can provide: `android.hardware.camera` (back), `.front` and `.external` |
+| `scaler`                       | string | Library implementing `include/camera_hal_mainline/Scaler.h`: crops, scales and copies planar YUV frames in hardware. Unset, or for a frame it refuses: the CPU |
 
 The feature XMLs claim what the device has, not what the HAL can do. Without
 `include_all_permission_xmls`, the product installs the ones matching its
 cameras itself. With it, a device that lacks a claimed facing makes CameraX
 based apps (such as Aperture) wait about 5 s on a cold start, and crash if
-switched to video before they are ready. No XML claims autofocus or a capability level above `LIMITED`,
-as the HAL does not provide them. AOSP has no feature XML for a flash alone
-(`android.hardware.camera.flash-autofocus` claims autofocus as well).
+switched to video before they are ready. No XML claims autofocus or a
+capability level above `LIMITED`. AOSP has no feature XML for a flash alone,
+and the quick settings torch tile needs the flash feature: a product whose
+camera has both autofocus and a flash installs
+`android.hardware.camera.flash-autofocus` itself.
 
 Example:
 
@@ -109,17 +112,28 @@ format is tried first. If it is a Bayer format, the other Bayer orders are
 ignored so the wrong color filter order is not exposed; remaining non-Bayer
 codes are kept, so paths that use another format (for example JPEG still
 capture) stay visible. The path with the most formats wins, then the shortest,
-then the one with the most links enabled already.
+then the one with the most links enabled already; a path to the sensor's
+`capture_entity`, then one that delivers its `capture_format`, comes before all
+of them.
+A video node that scales and converts without being a converting stage
+(Exynos FIMC) captures in the sensor's `capture_format` instead of the bus
+code's own packed format, when it offers it.
+A stage with a compose rectangle on its sink pad and a crop rectangle on its
+source pad scales (e.g. a sensor's ISP sub-device): standard sizes of the
+sensor's aspect ratio below its largest are offered too. When the driver refuses
+a size, the CPU scales the full frame.
 Sensors with raw Bayer data only (e.g. behind Qualcomm CAMSS), and no
 converting stage, are captured raw from a path without one, in a format the
 [software ISP](#software-isp) reads (8, 10 or 12 bit, MIPI packed or not).
 With `software_isp` off they are logged and skipped.
 
-Before streaming, the session enables the path's links (disabling other links
-into the same sink pads), and sets the formats from the sensor through every
-stage: each stage's sink gets what the previous stage sends, its source the
-same (or the converted code). The sensor sets the frame interval and carries
-the camera controls (AE / AWB lock, firmware orientation and rotation).
+When it opens, the session enables the path's links (disabling other links
+into the same sink pads). Before streaming, it sets the formats from the
+sensor through every stage: each stage's sink gets what the previous stage
+sends, its source the same (or the converted code). The sensor sets the frame
+interval and carries firmware orientation and rotation. Other camera controls
+go to the sensor or, where it lacks them, to the first later stage that has
+them.
 Sensors of one media device share its stages, so the framework is told
 (resource cost) that only one of them can be open at a time.
 
@@ -216,20 +230,23 @@ Everything is derived from what the capture node offers:
   produced by center cropping a capture frame to its aspect ratio and scaling
   it down.
 * A session has at most two processed (`PRIVATE` / `YUV_420_888`) streams and
-  one `JPEG` stream, all fed from one capture mode. The mode is picked per
-  session: the fastest up to 30 fps, then the smallest that contains every
-  stream, then uncompressed over MJPEG, then native over emulated formats.
+  one `JPEG` stream, all fed from one capture mode, except for a JPEG of
+  [`still_size`](#per-device-properties). The mode is picked per session: the
+  fastest up to 30 fps, then the smallest that contains every stream, then
+  uncompressed over MJPEG, then native over emulated formats.
 * AE target fps ranges: a fixed range for every frame rate the device offers,
   plus a variable one from 15 fps up.
 * Digital zoom up to 4x, center crop only.
-* Fixed focus, no manual sensor or post processing controls.
+* Fixed focus unless the sensor can focus on demand (see
+  [Autofocus](#autofocus)); no manual sensor or post processing capability.
 * With a flash (see [Flash and torch](#flash-and-torch)): `FLASH_INFO_AVAILABLE`,
   the AE modes `ON_AUTO_FLASH` and `ON_ALWAYS_FLASH`, and torch strength
   levels when the LEDs have more than one.
 * V4L2 does not describe optics. Focal length, aperture and physical sensor
   size are nominal values of a typical webcam (3.6 mm wide sensor, 70 degree
   horizontal field of view, f/2.0); they only affect field of view
-  calculations in apps.
+  calculations in apps. The per-device `focal_length`, `aperture` and
+  `sensor_width` properties replace them.
 * `SENSOR_ORIENTATION` is 0 for external cameras (see above for internal
   ones).
 * With `advertise_rgb`, every output size is also offered as `RGBA_8888`.
@@ -240,15 +257,20 @@ A session streams from the capture node in the mode picked for its stream
 configuration and processes one request per captured frame, in order, on its
 own thread:
 
-* Every frame is converted to I420 once (packed / planar / semi-planar YUV,
-  RGB and grey with libyuv, MJPEG with libyuv's libjpeg based decoder), then
-  center cropped to the zoom region and each output's aspect ratio and scaled
-  into the output buffers. Frames the driver flags as corrupt or that fail to
-  decode are skipped.
+* Every frame the [`scaler`](#building) does not take is converted to I420
+  once (packed / planar / semi-planar YUV, RGB and grey with libyuv, MJPEG with
+  libyuv's libjpeg based decoder), then center cropped to the zoom region and
+  each output's aspect ratio and scaled into the output buffers. Frames the
+  driver flags as corrupt or that fail to decode are skipped.
 * `PRIVATE` streams get `YUV_420_888` buffers, or `RGBA_8888` ones with
   `prefer_rgb` unless they feed a video encoder.
-* JPEG outputs are encoded with libjpeg(-turbo) from the same frame, in full
-  range, with EXIF data (make and model, date, orientation, GPS, focal length,
+* A JPEG of `still_size` comes from the sensor's still capture, and so do the
+  other outputs of its request. Streaming stops for it. When neither zoom nor
+  the aspect ratio crops it, the sensor's own JPEG data is used, and the
+  requested JPEG quality has no effect.
+* Other JPEG outputs are encoded with libjpeg(-turbo) from the same frame, in
+  full range.
+* JPEGs carry EXIF data (make and model, date, orientation, GPS, focal length,
   aperture, ...) generated by the AOSP camera helper library and a thumbnail
   of the requested size. The JPEG orientation is stored in EXIF; the pixels are
   not rotated.
@@ -256,11 +278,17 @@ own thread:
   fixed range also turns off the device's `exposure_auto_priority`, so that
   auto exposure keeps the frame rate. Changing the frame interval restarts
   streaming.
+* Exposure compensation is offered with `V4L2_CID_AUTO_EXPOSURE_BIAS`, when
+  its menu has even steps of at most 1/2 EV that reach 2 EV both ways. White
+  balance presets are offered with `V4L2_CID_AUTO_N_PRESET_WHITE_BALANCE`, and
+  effects with `V4L2_CID_COLORFX`. With `V4L2_CID_ISO_SENSITIVITY` and its
+  auto switch, AE sensitivity priority mode uses the next ISO the device has
+  and reports it.
 * AE and AWB locks use `V4L2_CID_3A_LOCK`, or freeze the automatic exposure /
   white balance by switching to manual mode with the current value. Power
   line frequency (antibanding) is set to automatic where the device offers it.
-  AE and AWB report converged (or locked); there is no precapture metering
-  or focus control. Cameras with a flash run a short precapture sequence, see
+  AE and AWB report converged (or locked); there is no precapture metering.
+  Cameras with a flash run a short precapture sequence, see
   below.
 * The `BLACK` and `SOLID_COLOR` test patterns output black frames, JPEGs
   included (camera privacy mode); `SOLID_COLOR` ignores the requested color.
@@ -268,6 +296,16 @@ own thread:
   `CLOCK_BOOTTIME`.
 * A device that disappears while streaming ends the session with
   `ERROR_DEVICE`.
+
+### Autofocus
+
+For a sensor (or plain capture node) with `V4L2_CID_AUTO_FOCUS_START`,
+`_STOP` and `_STATUS`, the camera advertises `AF_MODE_AUTO`, and with
+`V4L2_CID_FOCUS_AUTO` also the continuous modes. A trigger in `AUTO` runs one
+scan; in a continuous mode it only locks the focus.
+
+Continuous focus can not be observed, so it is always reported as
+`PASSIVE_FOCUSED`.
 
 ## Software ISP
 
@@ -347,7 +385,7 @@ per-device keys when the device is discovered.
 | `prefer_rgb`           | bool | `false` | Write RGBA 8888 instead of YUV into `PRIVATE` streams that do not feed a video encoder, for GPU consumers that handle YUV buffers badly. |
 | `advertise_rgb`        | bool | `false` | Also offer RGBA 8888 output streams. Not a format camera apps expect; some CTS tests fail with it. |
 | `software_isp`         | bool | `true`  | Use raw Bayer only cameras through the software ISP; `false` skips them. |
-| `mbus_jpeg`            | bool | `true`  | Offer the JPEG media bus code of media controller sensors as a capture format; `false` when it is a still capture that cannot stream. |
+| `mbus_jpeg`            | bool | `true`  | Offer the JPEG media bus code of media controller sensors as a capture format; `false` when it is a still capture that cannot stream (see `still_size`). |
 | `log.verbose`          | bool | `false` | VERBOSE instead of DEBUG logging. |
 
 ### Per-device properties
@@ -386,6 +424,11 @@ adb logcat -s MainlineCamera_Discovery
 | `prefer_rgb` | bool | Overrides the global `prefer_rgb`. |
 | `advertise_rgb` | bool | Overrides the global `advertise_rgb`. |
 | `black_level` | int | Black level of a raw Bayer sensor in its bit depth (e.g. `64` of 1023 at 10 bit), for the software ISP. |
+| `focal_length`, `sensor_width` | float | Focal length of the lens and width of the sensor, in mm. |
+| `aperture` | float | F-number of the lens. |
+| `capture_entity` | string | Video node of a sensor behind a media controller, by its entity name (e.g. `fimc.0.capture`), when several can be reached. |
+| `capture_format` | string | Four character code of a pixel format (e.g. `YU12`) the sensor's video node converts YUV / RGB data to, saving the conversion on the CPU. |
+| `still_size` | size | Size (e.g. `3264x2448`) to offer for JPEG outputs that are taken with the sensor's JPEG still capture, when `mbus_jpeg` is `false`. Each one stops the preview for a moment. |
 | `flash_led` | string | The camera's flash LEDs: comma separated LED class device names (`white:flash,yellow:flash`), or `none`. Setting it on any camera turns off the automatic assignment. |
 
 Example: `setprop vendor.camera.device.usb:046d:082d.internal true`

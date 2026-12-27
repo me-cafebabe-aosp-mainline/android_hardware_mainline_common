@@ -45,6 +45,11 @@ class SubDevice : public ControlDevice {
     // Sets the active format of a pad and returns what the driver made of it.
     virtual ::android::base::Result<MbusFormat> SetFormat(uint32_t pad,
                                                           const MbusFormat& format) = 0;
+    // Whether a pad has the selection rectangle `target` (V4L2_SEL_TGT_*).
+    virtual bool HasSelection(uint32_t pad, uint32_t target) = 0;
+    // Sets an active selection rectangle of a pad, at its origin.
+    virtual ::android::base::Result<void> SetSelection(uint32_t pad, uint32_t target,
+                                                       uint32_t width, uint32_t height) = 0;
     // Sets the frame interval of a (sensor's source) pad, returns the one
     // applied.
     virtual ::android::base::Result<Fraction> SetFrameInterval(uint32_t pad,

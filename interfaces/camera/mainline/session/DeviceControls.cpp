@@ -13,7 +13,8 @@
 
 namespace aidl::android::hardware::camera::mainline {
 
-DeviceControls::DeviceControls(ControlDevice* device) : device_(device) {}
+DeviceControls::DeviceControls(ControlDevice* device)
+    : device_(device), image_(ProbeImageControls(*device)) {}
 
 void DeviceControls::Reset() {
     if (device_->HasControl(V4L2_CID_POWER_LINE_FREQUENCY)) {
@@ -28,6 +29,52 @@ void DeviceControls::Reset() {
     ae_locked_ = false;
     awb_locked_ = false;
     auto_exposure_mode_.reset();
+    compensation_.reset();
+    awb_mode_.reset();
+    effect_mode_.reset();
+    sensitivity_.reset();
+}
+
+void DeviceControls::SetSensitivity(std::optional<int32_t> iso) {
+    if (image_.sensitivities.empty()) return;
+    int32_t index = -1;
+    if (iso.has_value()) {
+        const auto it = image_.sensitivities.find(*iso);
+        if (it == image_.sensitivities.end()) return;
+        index = it->second;
+    }
+    if (sensitivity_ == index) return;
+    sensitivity_ = index;
+    device_->SetControl(V4L2_CID_ISO_SENSITIVITY_AUTO,
+                        index < 0 ? V4L2_ISO_SENSITIVITY_AUTO : V4L2_ISO_SENSITIVITY_MANUAL);
+    if (index >= 0) device_->SetControl(V4L2_CID_ISO_SENSITIVITY, index);
+}
+
+void DeviceControls::SetExposureCompensation(int32_t steps) {
+    if (compensation_ == steps) return;
+    compensation_ = steps;
+    const auto index = image_.exposure_bias.find(steps);
+    if (index != image_.exposure_bias.end()) {
+        device_->SetControl(V4L2_CID_AUTO_EXPOSURE_BIAS, index->second);
+    }
+}
+
+void DeviceControls::SetAwbMode(uint8_t mode) {
+    if (awb_mode_ == mode || image_.white_balance_presets.empty()) return;
+    awb_mode_ = mode;
+    for (const auto& [android_mode, value] : kAwbModes) {
+        if (android_mode == mode) {
+            device_->SetControl(V4L2_CID_AUTO_N_PRESET_WHITE_BALANCE, value);
+        }
+    }
+}
+
+void DeviceControls::SetEffectMode(uint8_t mode) {
+    if (effect_mode_ == mode || image_.color_effects.empty()) return;
+    effect_mode_ = mode;
+    for (const auto& [android_mode, value] : kEffectModes) {
+        if (android_mode == mode) device_->SetControl(V4L2_CID_COLORFX, value);
+    }
 }
 
 void DeviceControls::SetConstantFrameRate(bool constant) {

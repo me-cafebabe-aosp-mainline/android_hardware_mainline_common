@@ -98,6 +98,24 @@ TEST(ParseSettingsTest, LocksAndTestPattern) {
     EXPECT_FALSE(ParseSettings(settings, *description).black);
 }
 
+TEST(ParseSettingsTest, Sensitivity) {
+    CameraCandidate candidate = Webcam()->candidate();
+    candidate.image.sensitivities = {{100, 0}, {200, 1}, {400, 2}};
+    auto description = CameraDescription::Create(candidate);
+    ASSERT_NE(description, nullptr);
+    Metadata settings;
+    settings.SetI32(ANDROID_SENSOR_SENSITIVITY, 150);
+    EXPECT_FALSE(ParseSettings(settings, *description).sensitivity.has_value());
+
+    settings.SetU8(ANDROID_CONTROL_AE_PRIORITY_MODE,
+                   ANDROID_CONTROL_AE_PRIORITY_MODE_SENSOR_SENSITIVITY_PRIORITY);
+    const RequestSettings parsed = ParseSettings(settings, *description);
+    EXPECT_EQ(parsed.sensitivity, 200);
+    EXPECT_EQ(BuildResult(settings, parsed, 1, 1).GetI32(ANDROID_SENSOR_SENSITIVITY), 200);
+    settings.SetI32(ANDROID_SENSOR_SENSITIVITY, 1600);
+    EXPECT_EQ(ParseSettings(settings, *description).sensitivity, 400);
+}
+
 TEST(ToCaptureCoordinatesTest, Scales) {
     EXPECT_EQ(ToCaptureCoordinates({0, 0, 1920, 1080}, {1920, 1080}, {640, 480}),
               (Rect{0, 0, 640, 480}));

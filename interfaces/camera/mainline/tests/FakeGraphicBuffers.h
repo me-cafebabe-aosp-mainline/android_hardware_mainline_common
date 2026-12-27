@@ -24,6 +24,8 @@ class FakeGraphicBuffers : public GraphicBuffers {
     std::optional<YuvDestination> LockYuv(buffer_handle_t buffer, Size size) override;
     std::optional<RgbaDestination> Lock(buffer_handle_t buffer, Size size) override;
     void Unlock(buffer_handle_t buffer) override;
+    // `fd` is the id of the buffer.
+    std::optional<DmabufImage> DescribeYuv(buffer_handle_t buffer, Size size) override;
 
     // Contents of the buffer with `id`.
     std::vector<uint8_t> Contents(int id);

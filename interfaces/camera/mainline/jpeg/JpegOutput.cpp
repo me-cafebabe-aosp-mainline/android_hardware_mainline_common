@@ -7,6 +7,7 @@
 
 #include "jpeg/JpegOutput.h"
 
+#include <algorithm>
 #include <cstring>
 #include <memory>
 
@@ -75,11 +76,29 @@ bool BuildApp1(const Metadata& settings, const JpegContext& context, Size size,
     return false;
 }
 
+size_t InsertApp1(const std::vector<uint8_t>& jpeg, const std::vector<uint8_t>& app1,
+                  uint8_t* output, size_t capacity) {
+    constexpr size_t kSoiSize = 2;
+    const size_t segment = app1.empty() ? 0 : app1.size() + 4;
+    if (jpeg.size() < kSoiSize || jpeg.size() + segment > capacity) return 0;
+    uint8_t* out = std::copy_n(jpeg.data(), kSoiSize, output);
+    if (segment != 0) {
+        const size_t length = app1.size() + 2;
+        *out++ = 0xff;
+        *out++ = 0xe1;
+        *out++ = static_cast<uint8_t>(length >> 8);
+        *out++ = static_cast<uint8_t>(length);
+        out = std::copy(app1.begin(), app1.end(), out);
+    }
+    std::copy(jpeg.begin() + kSoiSize, jpeg.end(), out);
+    return jpeg.size() + segment;
+}
+
 }  // namespace
 
 bool WriteJpeg(const I420Image& source, const Rect& region, Size size, const Metadata& settings,
                const JpegContext& context, uint8_t* buffer, size_t buffer_size,
-               JpegWorkspace* workspace) {
+               JpegWorkspace* workspace, const std::vector<uint8_t>* encoded_source) {
     using device::CameraBlob;
     using device::CameraBlobId;
 
@@ -108,9 +127,15 @@ bool WriteJpeg(const I420Image& source, const Rect& region, Size size, const Met
         workspace->app1.clear();
     }
 
-    Prepare(source, region, size, &workspace->image);
-    const size_t encoded = EncodeJpeg(workspace->image, quality, workspace->app1, buffer,
-                                      buffer_size - sizeof(CameraBlob));
+    const size_t capacity = buffer_size - sizeof(CameraBlob);
+    size_t encoded;
+    if (encoded_source != nullptr && size == source.size() &&
+        CenterCropToAspect(region, size) == Rect{0, 0, size.width, size.height}) {
+        encoded = InsertApp1(*encoded_source, workspace->app1, buffer, capacity);
+    } else {
+        Prepare(source, region, size, &workspace->image);
+        encoded = EncodeJpeg(workspace->image, quality, workspace->app1, buffer, capacity);
+    }
     if (encoded == 0) return false;
 
     // The framework finds the JPEG size in a trailer at the very end.

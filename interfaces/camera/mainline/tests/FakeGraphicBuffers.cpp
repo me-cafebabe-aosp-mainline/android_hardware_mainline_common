@@ -64,6 +64,18 @@ std::optional<RgbaDestination> FakeGraphicBuffers::Lock(buffer_handle_t buffer, 
 
 void FakeGraphicBuffers::Unlock(buffer_handle_t /*buffer*/) {}
 
+std::optional<DmabufImage> FakeGraphicBuffers::DescribeYuv(buffer_handle_t buffer, Size size) {
+    const auto width = static_cast<uint32_t>(size.width);
+    const auto height = static_cast<uint32_t>(size.height);
+    return DmabufImage{.fd = IdOf(buffer),
+                       .width = width,
+                       .height = height,
+                       .y_stride = width,
+                       .c_stride = width / 2,
+                       .cb_offset = width * height,
+                       .cr_offset = width * height * 5 / 4};
+}
+
 std::vector<uint8_t> FakeGraphicBuffers::Contents(int id) {
     std::lock_guard<std::mutex> lock(lock_);
     return memory_[id];

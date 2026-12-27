@@ -463,6 +463,7 @@ std::vector<DrmDevice::HotplugChange> DrmDevice::Rescan() {
         if (old != displays_.end()) {
             candidate.backlight_path = old->second.backlight_path;
             candidate.backlight_max = old->second.backlight_max;
+            candidate.backlight_value = old->second.backlight_value;
             candidate.backlight_power_down = old->second.backlight_power_down;
         }
         if (old != displays_.end() && was_connected) {
@@ -1334,11 +1335,15 @@ bool DrmDevice::SetBrightness(int64_t display, float brightness) {
     const float normalized = brightness < 0.0F ? 0.0F : brightness;
     const uint32_t value =
             static_cast<uint32_t>(std::lround(normalized * drm_display.backlight_max));
-    if (!android::base::WriteStringToFile(std::to_string(value),
-                                          drm_display.backlight_path + "/brightness")) {
-        ALOGE("Failed to set display %" PRId64 " backlight to %u: %s", display, value,
-              strerror(errno));
-        return false;
+    if (drm_display.backlight_value != value) {
+        if (!android::base::WriteStringToFile(std::to_string(value),
+                                              drm_display.backlight_path + "/brightness")) {
+            ALOGE("Failed to set display %" PRId64 " backlight to %u: %s", display, value,
+                  strerror(errno));
+            drm_display.backlight_value = -1;
+            return false;
+        }
+        drm_display.backlight_value = value;
     }
     const std::string power_path = drm_display.backlight_path + "/bl_power";
     if (PathExists(power_path)) {

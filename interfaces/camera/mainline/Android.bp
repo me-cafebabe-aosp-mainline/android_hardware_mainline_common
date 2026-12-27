@@ -11,6 +11,14 @@
 //   bool include_all_permission_xmls - ship the feature XMLs of every kind of
 //                                      camera the HAL can provide (back,
 //                                      front, external).
+//   string scaler                    - library implementing
+//                                      camera_hal_mainline/Scaler.h.
+
+cc_library_headers {
+    name: "libcamera_provider_mainline_scaler_headers",
+    vendor: true,
+    export_include_dirs: ["include"],
+}
 
 cc_defaults {
     name: "android.hardware.camera.provider-service.mainline_defaults",
@@ -22,6 +30,7 @@ cc_defaults {
         "-Wthread-safety",
     ],
     local_include_dirs: ["."],
+    header_libs: ["libcamera_provider_mainline_scaler_headers"],
     defaults: ["android.hardware.graphics.common-ndk_static"],
     shared_libs: [
         "libbase",
@@ -81,6 +90,7 @@ cc_library_static {
         "session/CaptureStream.cpp",
         "session/DeviceControls.cpp",
         "session/FlashControl.cpp",
+        "session/FocusControl.cpp",
         "session/GrallocBuffers.cpp",
         "session/PipelineController.cpp",
         "session/RequestSettings.cpp",
@@ -92,6 +102,14 @@ cc_library_static {
         "v4l2/SubDevice.cpp",
         "v4l2/V4l2VideoDevice.cpp",
     ],
+    cflags: select(soong_config_variable("camera_hal_mainline", "scaler"), {
+        any: ["-DHAS_SCALER"],
+        default: [],
+    }),
+    whole_static_libs: select(soong_config_variable("camera_hal_mainline", "scaler"), {
+        any @ flag_val: [flag_val],
+        default: [],
+    }),
     visibility: [":__subpackages__"],
 }
 
@@ -111,12 +129,14 @@ cc_test {
         "tests/CameraDescriptionTest.cpp",
         "tests/CameraHwdbTest.cpp",
         "tests/CameraIdAllocatorTest.cpp",
+        "tests/DeviceControlsTest.cpp",
         "tests/DiscoveryTest.cpp",
         "tests/FakeGraphicBuffers.cpp",
         "tests/FakeMedia.cpp",
         "tests/FakeVideoDevice.cpp",
         "tests/FlashControlTest.cpp",
         "tests/FlashTest.cpp",
+        "tests/FocusControlTest.cpp",
         "tests/FormatConverterTest.cpp",
         "tests/IspTest.cpp",
         "tests/JpegTest.cpp",

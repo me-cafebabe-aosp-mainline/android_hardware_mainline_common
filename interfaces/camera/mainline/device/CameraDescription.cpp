@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <set>
 
 #include <aidl/android/hardware/camera/metadata/RequestAvailableColorSpaceProfilesMap.h>
@@ -20,6 +21,8 @@
 #include <android-base/logging.h>
 #include <android-base/stringprintf.h>
 #include <system/camera_metadata.h>
+
+#include "session/DeviceControls.h"
 
 namespace aidl::android::hardware::camera::mainline {
 
@@ -39,10 +42,15 @@ constexpr float kMaxDigitalZoom = 4.0f;
 constexpr float kNominalSensorWidthMm = 3.6f;
 constexpr float kNominalHorizontalFovDegrees = 70.0f;
 constexpr float kNominalAperture = 2.0f;
+// Closest focus of an autofocus lens (10 cm), in dioptres.
+constexpr float kNominalMinimumFocusDistance = 10.0f;
+constexpr float kNominalHyperfocalDistance = 0.5f;
 
 // Time the JPEG encoder is assumed to take per pixel, for the stall
 // duration of JPEG streams.
 constexpr int64_t kJpegStallNsPerPixel = 40;
+
+constexpr int64_t kStillStallNs = 3'000'000'000;
 
 // Room for the APP1 segment (EXIF and thumbnail) on top of the image data.
 constexpr int32_t kJpegHeaderSize = 256 * 1024;
@@ -120,13 +128,29 @@ std::shared_ptr<const CameraDescription> CameraDescription::Create(const CameraC
 }
 
 CameraDescription::CameraDescription(const CameraCandidate& candidate, int32_t flash_levels)
-    : candidate_(candidate), flash_levels_(flash_levels), planner_(candidate.formats) {}
+    : candidate_(candidate), flash_levels_(flash_levels), planner_(candidate.formats) {
+    const auto& wanted = candidate_.properties.still_size;
+    if (!wanted.has_value()) return;
+    if (candidate_.pipeline != nullptr && !planner_.IsOutputSize(*wanted)) {
+        for (const auto& size : candidate_.pipeline->still_sizes) {
+            if (size.width == static_cast<uint32_t>(wanted->width) &&
+                size.height == static_cast<uint32_t>(wanted->height)) {
+                still_size_ = wanted;
+            }
+        }
+    }
+    if (!still_size_.has_value()) {
+        LOG(WARNING) << candidate_.key << ": no still capture of " << wanted->width << "x"
+                     << wanted->height;
+    }
+}
 
 void CameraDescription::BuildCharacteristics() {
     const Size array = planner_.MaxSize();
     max_zoom_ = kMaxDigitalZoom;
-    jpeg_max_size_ = static_cast<int32_t>(
-            std::min<int64_t>(array.Area() * 3 / 2 + kJpegHeaderSize, INT32_MAX));
+    jpeg_max_size_ = static_cast<int32_t>(std::min<int64_t>(
+            std::max(array.Area(), still_size_.value_or(Size{}).Area()) * 3 / 2 + kJpegHeaderSize,
+            INT32_MAX));
 
     // Fixed ranges for every frame rate, plus variable ones reaching down to
     // kMinRangeFrameRate.
@@ -142,14 +166,17 @@ void CameraDescription::BuildCharacteristics() {
     int32_t min_rate = INT32_MAX;
     for (const auto& range : fps_ranges_) min_rate = std::min(min_rate, range[0]);
 
-    const float physical_width = kNominalSensorWidthMm;
-    const float physical_height = kNominalSensorWidthMm * static_cast<float>(array.height) /
-                                  static_cast<float>(array.width);
-    focal_length_ =
-            physical_width / (2.0f * std::tan(kNominalHorizontalFovDegrees / 2.0f * M_PI / 180.0f));
-    aperture_ = kNominalAperture;
+    const auto& properties = candidate_.properties;
+    const float physical_width = properties.sensor_width.value_or(kNominalSensorWidthMm);
+    const float physical_height =
+            physical_width * static_cast<float>(array.height) / static_cast<float>(array.width);
+    focal_length_ = properties.focal_length.value_or(
+            physical_width /
+            (2.0f * std::tan(kNominalHorizontalFovDegrees / 2.0f * M_PI / 180.0f)));
+    aperture_ = properties.aperture.value_or(kNominalAperture);
 
     Metadata& m = characteristics_;
+    const FocusControls& focus = candidate_.focus;
 
     // android.colorCorrection: nothing to correct, FAST is the same as OFF.
     m.Set(ANDROID_COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES,
@@ -171,17 +198,51 @@ void CameraDescription::BuildCharacteristics() {
         fps_ranges.push_back(range[1]);
     }
     m.Set(ANDROID_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES, fps_ranges);
-    m.Set(ANDROID_CONTROL_AE_COMPENSATION_RANGE, std::vector<int32_t>{0, 0});
-    m.Set(ANDROID_CONTROL_AE_COMPENSATION_STEP, std::vector<camera_metadata_rational_t>{{1, 2}});
+    const ImageControls& image = candidate_.image;
+    std::vector<int32_t> compensation = {0, 0};
+    camera_metadata_rational_t compensation_step = {1, 2};
+    if (image.exposure_step > 0) {
+        compensation = {image.exposure_bias.begin()->first, image.exposure_bias.rbegin()->first};
+        const int32_t divisor = std::gcd(image.exposure_step, 1000);
+        compensation_step = {image.exposure_step / divisor, 1000 / divisor};
+    }
+    m.Set(ANDROID_CONTROL_AE_COMPENSATION_RANGE, compensation);
+    m.Set(ANDROID_CONTROL_AE_COMPENSATION_STEP,
+          std::vector<camera_metadata_rational_t>{compensation_step});
     m.SetU8(ANDROID_CONTROL_AE_LOCK_AVAILABLE, ANDROID_CONTROL_AE_LOCK_AVAILABLE_TRUE);
-    m.Set(ANDROID_CONTROL_AF_AVAILABLE_MODES, std::vector<uint8_t>{ANDROID_CONTROL_AF_MODE_OFF});
-    m.Set(ANDROID_CONTROL_AVAILABLE_EFFECTS, std::vector<uint8_t>{ANDROID_CONTROL_EFFECT_MODE_OFF});
+    if (!image.sensitivities.empty()) {
+        m.Set(ANDROID_SENSOR_INFO_SENSITIVITY_RANGE,
+              std::vector<int32_t>{image.sensitivities.begin()->first,
+                                   image.sensitivities.rbegin()->first});
+        m.Set(ANDROID_CONTROL_AE_AVAILABLE_PRIORITY_MODES,
+              std::vector<uint8_t>{ANDROID_CONTROL_AE_PRIORITY_MODE_OFF,
+                                   ANDROID_CONTROL_AE_PRIORITY_MODE_SENSOR_SENSITIVITY_PRIORITY});
+    }
+    std::vector<uint8_t> af_modes = {ANDROID_CONTROL_AF_MODE_OFF};
+    if (focus.autofocus) af_modes.push_back(ANDROID_CONTROL_AF_MODE_AUTO);
+    if (focus.continuous) {
+        af_modes.push_back(ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+        af_modes.push_back(ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+    }
+    m.Set(ANDROID_CONTROL_AF_AVAILABLE_MODES, af_modes);
+    const auto offered = [](const auto& modes, const std::vector<int32_t>& values, uint8_t always) {
+        std::vector<uint8_t> result = {always};
+        for (const auto& [mode, value] : modes) {
+            if (mode != always && std::find(values.begin(), values.end(), value) != values.end()) {
+                result.push_back(mode);
+            }
+        }
+        return result;
+    };
+    m.Set(ANDROID_CONTROL_AVAILABLE_EFFECTS,
+          offered(kEffectModes, image.color_effects, ANDROID_CONTROL_EFFECT_MODE_OFF));
     m.Set(ANDROID_CONTROL_AVAILABLE_MODES, std::vector<uint8_t>{ANDROID_CONTROL_MODE_AUTO});
     m.Set(ANDROID_CONTROL_AVAILABLE_SCENE_MODES,
           std::vector<uint8_t>{ANDROID_CONTROL_SCENE_MODE_DISABLED});
     m.Set(ANDROID_CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
           std::vector<uint8_t>{ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_OFF});
-    m.Set(ANDROID_CONTROL_AWB_AVAILABLE_MODES, std::vector<uint8_t>{ANDROID_CONTROL_AWB_MODE_AUTO});
+    m.Set(ANDROID_CONTROL_AWB_AVAILABLE_MODES,
+          offered(kAwbModes, image.white_balance_presets, ANDROID_CONTROL_AWB_MODE_AUTO));
     m.SetU8(ANDROID_CONTROL_AWB_LOCK_AVAILABLE, ANDROID_CONTROL_AWB_LOCK_AVAILABLE_TRUE);
     m.Set(ANDROID_CONTROL_MAX_REGIONS, std::vector<int32_t>{0, 0, 0});
     m.Set(ANDROID_CONTROL_ZOOM_RATIO_RANGE, std::vector<float>{1.0f, max_zoom_});
@@ -224,9 +285,10 @@ void CameraDescription::BuildCharacteristics() {
           std::vector<uint8_t>{ANDROID_LENS_OPTICAL_STABILIZATION_MODE_OFF});
     m.SetU8(ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION,
             ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED);
-    // Fixed focus.
-    m.SetFloat(ANDROID_LENS_INFO_HYPERFOCAL_DISTANCE, 0.0f);
-    m.SetFloat(ANDROID_LENS_INFO_MINIMUM_FOCUS_DISTANCE, 0.0f);
+    m.SetFloat(ANDROID_LENS_INFO_HYPERFOCAL_DISTANCE,
+               focus.autofocus ? kNominalHyperfocalDistance : 0.0f);
+    m.SetFloat(ANDROID_LENS_INFO_MINIMUM_FOCUS_DISTANCE,
+               focus.autofocus ? kNominalMinimumFocusDistance : 0.0f);
 
     // android.request
     m.Set(ANDROID_REQUEST_AVAILABLE_CAPABILITIES,
@@ -236,8 +298,13 @@ void CameraDescription::BuildCharacteristics() {
           std::vector<int32_t>{0, kMaxProcessedStreams, kMaxStallingStreams});
     m.SetI32(ANDROID_REQUEST_PARTIAL_RESULT_COUNT, 1);
     m.SetU8(ANDROID_REQUEST_PIPELINE_MAX_DEPTH, kPipelineMaxDepth);
-    m.Set(ANDROID_REQUEST_AVAILABLE_REQUEST_KEYS, kRequestKeys);
-    std::vector<int32_t> result_keys = kRequestKeys;
+    std::vector<int32_t> request_keys = kRequestKeys;
+    if (!candidate_.image.sensitivities.empty()) {
+        request_keys.push_back(ANDROID_CONTROL_AE_PRIORITY_MODE);
+        request_keys.push_back(ANDROID_SENSOR_SENSITIVITY);
+    }
+    m.Set(ANDROID_REQUEST_AVAILABLE_REQUEST_KEYS, request_keys);
+    std::vector<int32_t> result_keys = request_keys;
     result_keys.insert(result_keys.end(), kResultOnlyKeys.begin(), kResultOnlyKeys.end());
     m.Set(ANDROID_REQUEST_AVAILABLE_RESULT_KEYS, result_keys);
 
@@ -263,6 +330,17 @@ void CameraDescription::BuildCharacteristics() {
             stall_durations.insert(stall_durations.end(),
                                    {f, output.size.width, output.size.height, stall});
         }
+    }
+    if (still_size_.has_value()) {
+        const auto f = static_cast<int32_t>(PixelFormat::BLOB);
+        configurations.insert(configurations.end(),
+                              {f, still_size_->width, still_size_->height,
+                               ANDROID_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT});
+        min_durations.insert(min_durations.end(),
+                             {f, still_size_->width, still_size_->height,
+                              planner_.OutputSizes().front().min_frame_duration_ns});
+        stall_durations.insert(stall_durations.end(),
+                               {f, still_size_->width, still_size_->height, kStillStallNs});
     }
     m.Set(ANDROID_SCALER_AVAILABLE_STREAM_CONFIGURATIONS, configurations);
     m.Set(ANDROID_SCALER_AVAILABLE_MIN_FRAME_DURATIONS, min_durations);
@@ -399,6 +477,7 @@ std::optional<CaptureMode> CameraDescription::PlanStreams(const device::StreamCo
         }
 
         const Size size = {stream.width, stream.height};
+        if (stream.format == PixelFormat::BLOB && size == still_size_) continue;
         if (!planner_.IsOutputSize(size)) {
             *why = what + ": unsupported size";
             return std::nullopt;

@@ -49,6 +49,9 @@ class CameraDescription {
     float max_zoom() const { return max_zoom_; }
     // ANDROID_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES as (min, max) pairs.
     const std::vector<std::array<int32_t, 2>>& fps_ranges() const { return fps_ranges_; }
+    // The size of JPEG outputs taken with the sensor's still capture instead of
+    // a frame of the stream, if it has one.
+    const std::optional<Size>& still_size() const { return still_size_; }
     int32_t jpeg_max_size() const { return jpeg_max_size_; }
     float focal_length() const { return focal_length_; }
     float aperture() const { return aperture_; }
@@ -67,6 +70,7 @@ class CameraDescription {
     StreamPlanner planner_;
     float max_zoom_ = 1.0f;
     std::vector<std::array<int32_t, 2>> fps_ranges_;
+    std::optional<Size> still_size_;
     int32_t jpeg_max_size_ = 0;
     float focal_length_ = 0.0f;
     float aperture_ = 0.0f;

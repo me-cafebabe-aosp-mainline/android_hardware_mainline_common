@@ -6,6 +6,7 @@
 #define LOG_TAG "MainlineCamera_Gralloc"
 
 #include <aidl/android/hardware/graphics/common/BufferUsage.h>
+#include <aidl/android/hardware/graphics/common/PlaneLayoutComponentType.h>
 #include <android-base/logging.h>
 #include <ui/GraphicBufferMapper.h>
 #include <ui/Rect.h>
@@ -17,6 +18,7 @@ namespace aidl::android::hardware::camera::mainline {
 namespace {
 
 using ::aidl::android::hardware::graphics::common::BufferUsage;
+using ::aidl::android::hardware::graphics::common::PlaneLayoutComponentType;
 using ::android::GraphicBufferMapper;
 
 constexpr uint32_t kWriteUsage = static_cast<uint32_t>(BufferUsage::CPU_WRITE_OFTEN);
@@ -91,6 +93,49 @@ class GrallocBuffers : public GraphicBuffers {
         if (GraphicBufferMapper::get().unlock(buffer) != ::android::OK) {
             LOG(WARNING) << "failed to unlock a buffer";
         }
+    }
+
+    std::optional<DmabufImage> DescribeYuv(buffer_handle_t buffer, Size size) override {
+        std::vector<::android::ui::PlaneLayout> layouts;
+        if (buffer->numFds < 1 ||
+            GraphicBufferMapper::get().getPlaneLayouts(buffer, &layouts) != ::android::OK ||
+            (layouts.size() != 2 && layouts.size() != 3) || layouts[0].offsetInBytes != 0 ||
+            layouts[1].strideInBytes != layouts.back().strideInBytes) {
+            return std::nullopt;
+        }
+        const int64_t luma_size = layouts[0].strideInBytes * size.height;
+        if (layouts[1].offsetInBytes < luma_size || layouts.back().offsetInBytes < luma_size) {
+            return std::nullopt;
+        }
+        const bool semi_planar = layouts.size() == 2;
+        const std::vector<std::vector<PlaneLayoutComponentType>> planes =
+                semi_planar ? std::vector<std::vector<
+                                      PlaneLayoutComponentType>>{{PlaneLayoutComponentType::Y},
+                                                                 {PlaneLayoutComponentType::CB,
+                                                                  PlaneLayoutComponentType::CR}}
+                            : std::vector<std::vector<PlaneLayoutComponentType>>{
+                                      {PlaneLayoutComponentType::Y},
+                                      {PlaneLayoutComponentType::CB},
+                                      {PlaneLayoutComponentType::CR}};
+        for (size_t plane = 0; plane < layouts.size(); ++plane) {
+            const auto& components = layouts[plane].components;
+            if (components.size() != planes[plane].size()) return std::nullopt;
+            for (size_t i = 0; i < components.size(); ++i) {
+                if (components[i].type.value != static_cast<int64_t>(planes[plane][i]) ||
+                    components[i].offsetInBits != static_cast<int64_t>(i * 8)) {
+                    return std::nullopt;
+                }
+            }
+        }
+        return DmabufImage{.fd = buffer->data[0],
+                           .width = static_cast<uint32_t>(size.width),
+                           .height = static_cast<uint32_t>(size.height),
+                           .y_stride = static_cast<uint32_t>(layouts[0].strideInBytes),
+                           .c_stride = static_cast<uint32_t>(layouts[1].strideInBytes),
+                           .cb_offset = static_cast<uint32_t>(layouts[1].offsetInBytes),
+                           .cr_offset = static_cast<uint32_t>(layouts.back().offsetInBytes +
+                                                              (semi_planar ? 1 : 0)),
+                           .c_step = semi_planar ? 2u : 1u};
     }
 };
 

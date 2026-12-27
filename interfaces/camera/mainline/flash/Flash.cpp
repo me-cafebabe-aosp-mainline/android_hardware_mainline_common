@@ -43,7 +43,9 @@ std::shared_ptr<Flash> Flash::Open(const std::vector<std::string>& names,
 }
 
 Flash::Flash(std::vector<std::unique_ptr<FlashLed>> leds)
-    : leds_(std::move(leds)), max_level_(MaxLevel(leds_)), torch_level_(max_level_) {}
+    : leds_(std::move(leds)), max_level_(MaxLevel(leds_)), torch_level_(max_level_) {
+    ApplyLocked(0);
+}
 
 Flash::~Flash() {
     std::lock_guard<std::mutex> lock(lock_);

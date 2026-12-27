@@ -11,6 +11,7 @@ cc_library_shared {
         "IioChannel.cpp",
         "IioDevice.cpp",
         "IioSensor.cpp",
+        "IioThresholdEvents.cpp",
         "IioTrigger.cpp",
         "IioTypes.cpp",
     ],

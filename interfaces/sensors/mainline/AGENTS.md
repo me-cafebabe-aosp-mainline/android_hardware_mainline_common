@@ -32,7 +32,7 @@ to the `ISensorBackend` interface. Everything ships in the vendor APEX
 | `include/libsensors_mainline/SensorBackend.h` | **ABI** between frontend and backends (see below)                  |
 | `utils/common/`                             | `libsensors_common`: `Sysfs`, `Settings`, `MountMatrix`, `SensorEvents`, `SensorTypes`, `PeriodicWorker` |
 | `utils/hwdb/`                               | `libsensors_hwdb`: systemd `60-sensor.hwdb` lookups, DMI/SMBIOS modalias |
-| `backends/iio/`                             | IIO backend: `IioBackend`, `IioDevice`, `IioSensor`, `IioChannel`, `IioTrigger`, `IioTypes` |
+| `backends/iio/`                             | IIO backend: `IioBackend`, `IioDevice`, `IioSensor`, `IioChannel`, `IioTrigger`, `IioThresholdEvents`, `IioTypes` |
 | `backends/input/`                           | Input backend: `InputBackend`, `InputDevice`                          |
 | `backends/mock/`                            | Mock backend (fallback only)                                          |
 | `backends/virtual/`                         | Virtual backend (build option): `VirtualBackend`, `VirtualSensorsService` (`IVirtualSensors/default`) |
@@ -126,8 +126,9 @@ Build modules: `android.hardware.sensors-service.mainline` (binary),
   `MatchIioSensorSpecs()`), never name based. Name/compatible are used for the
   vendor, the model name and a logged hint only.
 * Device data path is decided per device (`IioDevice`): buffer mode only when
-  every sensor of the device has scan elements; otherwise poll mode. Buffer
-  failures and the watchdog fall back to poll mode permanently.
+  every sensor of the device has scan elements and none uses its threshold
+  event (`IioThresholdEvents`); otherwise poll mode. Buffer failures and the
+  watchdog fall back to poll mode permanently.
 * Scan layout follows the kernel (`ComputeScanLayout()` in `IioChannel.cpp`).
 * Trigger handling is in `IioTrigger.cpp` (driver trigger name patterns, then
   hrtimer via configfs; stale hrtimer triggers are cleaned up at start).

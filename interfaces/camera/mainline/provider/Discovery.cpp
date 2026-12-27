@@ -273,6 +273,8 @@ std::optional<CameraCandidate> ProbeCaptureNode(const Properties& properties,
         return std::nullopt;
     }
 
+    candidate.focus = ProbeFocusControls(*device);
+    candidate.image = ProbeImageControls(*device);
     ResolvePlacement(properties, device, /*sensor=*/false, &candidate);
     candidate.prefer_rgb = candidate.properties.prefer_rgb.value_or(properties.prefer_rgb);
     candidate.advertise_rgb = candidate.properties.advertise_rgb.value_or(properties.advertise_rgb);
@@ -292,8 +294,17 @@ std::vector<CameraCandidate> ProbeMediaDevice(const Properties& properties, Medi
                                               const DeviceOpeners& open) {
     std::vector<CameraCandidate> candidates;
     const MediaTopology& topology = media->Topology();
-    for (auto& camera : DiscoverMediaCameras(media, open, properties.software_isp,
-                                              properties.mbus_jpeg)) {
+    const auto capture_entity = [](const std::string& sensor_entity) {
+        return Properties::LoadDeviceProperties(MediaSelectors(sensor_entity))
+                .capture_entity.value_or("");
+    };
+    const auto capture_format = [](const std::string& sensor_entity) -> uint32_t {
+        return Properties::LoadDeviceProperties(MediaSelectors(sensor_entity))
+                .capture_format.value_or(0);
+    };
+    for (auto& camera :
+         DiscoverMediaCameras(media, open, properties.software_isp, properties.mbus_jpeg,
+                              capture_entity, capture_format)) {
         if (camera.pipeline == nullptr) continue;
         const MediaPipeline& pipeline = *camera.pipeline;
         const std::string what = media->Path() + ": sensor \"" + pipeline.sensor_entity + "\"";
@@ -313,7 +324,7 @@ std::vector<CameraCandidate> ProbeMediaDevice(const Properties& properties, Medi
         candidate.key = (topology.bus_info.empty() ? topology.model : topology.bus_info) + "|" +
                         pipeline.sensor_entity;
         candidate.info = (*node)->Info();
-        candidate.selectors = MediaSelectors(pipeline);
+        candidate.selectors = MediaSelectors(pipeline.sensor_entity);
         candidate.properties = Properties::LoadDeviceProperties(candidate.selectors);
         if (candidate.properties.enabled == false) {
             LOG(INFO) << what << ": disabled by property";
@@ -321,6 +332,18 @@ std::vector<CameraCandidate> ProbeMediaDevice(const Properties& properties, Medi
         }
         candidate.formats = std::move(camera.formats);
         candidate.pipeline = camera.pipeline;
+        std::vector<std::unique_ptr<SubDevice>> stages;
+        ChainedControls controls;
+        controls.Add(sensor->get());
+        for (const auto& hop : pipeline.hops) {
+            if (hop.sink_subdev.empty()) continue;
+            auto stage = open.subdev(hop.sink_subdev);
+            if (!stage.ok()) continue;
+            controls.Add(stage->get());
+            stages.push_back(std::move(*stage));
+        }
+        candidate.focus = ProbeFocusControls(controls);
+        candidate.image = ProbeImageControls(controls);
 
         ResolvePlacement(properties, sensor->get(), /*sensor=*/true, &candidate);
         candidate.prefer_rgb = candidate.properties.prefer_rgb.value_or(properties.prefer_rgb);
@@ -342,11 +365,11 @@ std::vector<CameraCandidate> ProbeMediaDevice(const Properties& properties, Medi
     return candidates;
 }
 
-std::vector<std::string> MediaSelectors(const MediaPipeline& pipeline) {
+std::vector<std::string> MediaSelectors(const std::string& sensor_entity) {
     // "ov5675 2-0036": the sensor at an address, and the sensor model.
-    std::vector<std::string> selectors = {Properties::SanitizeSelector(pipeline.sensor_entity)};
-    const std::string model = pipeline.sensor_entity.substr(0, pipeline.sensor_entity.find(' '));
-    if (!model.empty() && model != pipeline.sensor_entity) {
+    std::vector<std::string> selectors = {Properties::SanitizeSelector(sensor_entity)};
+    const std::string model = sensor_entity.substr(0, sensor_entity.find(' '));
+    if (!model.empty() && model != sensor_entity) {
         selectors.push_back(Properties::SanitizeSelector(model));
     }
     return selectors;

@@ -39,6 +39,21 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
 
     parsed.ae_lock = settings.GetU8(ANDROID_CONTROL_AE_LOCK) == ANDROID_CONTROL_AE_LOCK_ON;
     parsed.awb_lock = settings.GetU8(ANDROID_CONTROL_AWB_LOCK) == ANDROID_CONTROL_AWB_LOCK_ON;
+    parsed.exposure_compensation =
+            settings.GetI32(ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION).value_or(0);
+    parsed.awb_mode =
+            settings.GetU8(ANDROID_CONTROL_AWB_MODE).value_or(ANDROID_CONTROL_AWB_MODE_AUTO);
+    parsed.effect_mode =
+            settings.GetU8(ANDROID_CONTROL_EFFECT_MODE).value_or(ANDROID_CONTROL_EFFECT_MODE_OFF);
+    if (settings.GetU8(ANDROID_CONTROL_AE_PRIORITY_MODE) ==
+        ANDROID_CONTROL_AE_PRIORITY_MODE_SENSOR_SENSITIVITY_PRIORITY) {
+        const auto& isos = description.candidate().image.sensitivities;
+        const auto wanted = settings.GetI32(ANDROID_SENSOR_SENSITIVITY);
+        if (wanted.has_value() && !isos.empty()) {
+            const auto next = isos.lower_bound(*wanted);
+            parsed.sensitivity = next != isos.end() ? next->first : isos.rbegin()->first;
+        }
+    }
 
     parsed.ae_mode = settings.GetU8(ANDROID_CONTROL_AE_MODE).value_or(ANDROID_CONTROL_AE_MODE_ON);
     parsed.flash_mode = settings.GetU8(ANDROID_FLASH_MODE).value_or(ANDROID_FLASH_MODE_OFF);
@@ -46,6 +61,10 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
                                         .value_or(ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER_IDLE);
     parsed.still_capture = settings.GetU8(ANDROID_CONTROL_CAPTURE_INTENT) ==
                            ANDROID_CONTROL_CAPTURE_INTENT_STILL_CAPTURE;
+
+    parsed.af_mode = settings.GetU8(ANDROID_CONTROL_AF_MODE).value_or(ANDROID_CONTROL_AF_MODE_OFF);
+    parsed.af_trigger =
+            settings.GetU8(ANDROID_CONTROL_AF_TRIGGER).value_or(ANDROID_CONTROL_AF_TRIGGER_IDLE);
 
     const auto pattern = settings.GetI32(ANDROID_SENSOR_TEST_PATTERN_MODE);
     parsed.black = pattern == ANDROID_SENSOR_TEST_PATTERN_MODE_SOLID_COLOR ||
@@ -118,6 +137,9 @@ Metadata BuildResult(const Metadata& settings, const RequestSettings& parsed, in
     result.SetFloat(ANDROID_CONTROL_ZOOM_RATIO, parsed.result_zoom_ratio);
     result.Set(ANDROID_CONTROL_AE_TARGET_FPS_RANGE,
                std::vector<int32_t>{parsed.fps_range[0], parsed.fps_range[1]});
+    if (parsed.sensitivity.has_value()) {
+        result.SetI32(ANDROID_SENSOR_SENSITIVITY, *parsed.sensitivity);
+    }
     result.SetI64(ANDROID_SENSOR_TIMESTAMP, timestamp_ns);
     result.SetU8(ANDROID_REQUEST_PIPELINE_DEPTH, pipeline_depth);
 

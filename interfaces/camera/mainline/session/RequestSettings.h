@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "convert/Image.h"
@@ -21,6 +22,13 @@ struct RequestSettings {
     std::array<int32_t, 2> fps_range = {0, 0};
     bool ae_lock = false;
     bool awb_lock = false;
+    int32_t exposure_compensation = 0;
+    // The ISO to keep in AE sensitivity priority mode: the next one the device
+    // has.
+    std::optional<int32_t> sensitivity;
+    // ANDROID_CONTROL_AWB_MODE and EFFECT_MODE.
+    uint8_t awb_mode = ANDROID_CONTROL_AWB_MODE_AUTO;
+    uint8_t effect_mode = ANDROID_CONTROL_EFFECT_MODE_OFF;
     // BLACK or SOLID_COLOR test pattern: output black frames.
     bool black = false;
 
@@ -31,6 +39,10 @@ struct RequestSettings {
     uint8_t flash_mode = 0;
     uint8_t precapture_trigger = 0;
     bool still_capture = false;
+
+    // ANDROID_CONTROL_AF_MODE and AF_TRIGGER.
+    uint8_t af_mode = 0;
+    uint8_t af_trigger = 0;
 
     // Field of view to output, in active array coordinates.
     Rect region;

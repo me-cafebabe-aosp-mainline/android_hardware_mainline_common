@@ -251,6 +251,7 @@ void IioDevice::ProbeChannels() {
 }
 
 void IioDevice::CreateSensors(const SensorHwdb* hwdb, int32_t* next_handle) {
+    const int32_t first_handle = *next_handle;
     std::vector<IioChannelId> readable;
     for (const auto& [key, channel] : channels_) {
         if (!channel->poll_attribute.empty() || channel->has_scan_element) {
@@ -307,6 +308,18 @@ void IioDevice::CreateSensors(const SensorHwdb* hwdb, int32_t* next_handle) {
         (*next_handle)++;
         LOG(INFO) << "IIO sensor discovered: " << sensor->Describe();
         sensors_.push_back(std::move(sensor));
+    }
+
+    if (info_.buffer_capable &&
+        std::any_of(sensors_.begin(), sensors_.end(), [](const auto& sensor) {
+            return !sensor->GetThresholdEventAttribute().empty();
+        })) {
+        LOG(INFO) << "IIO device " << info_.dev_num
+                  << ": a sensor uses its threshold event, using poll mode for the device";
+        info_.buffer_capable = false;
+        sensors_.clear();
+        *next_handle = first_handle;
+        CreateSensors(hwdb, next_handle);
     }
 }
 
@@ -463,6 +476,18 @@ void IioDevice::Shutdown() {
 // Poll mode
 
 void IioDevice::StartPollLocked(IioSensor* sensor) {
+    const std::string& enable_attribute = sensor->GetThresholdEventAttribute();
+    if (!enable_attribute.empty() && threshold_events_ == nullptr) {
+        threshold_events_ = IioThresholdEvents::Start(
+                dev_node_, enable_attribute, [this, sensor]() { PollSensor(sensor); },
+                [this, sensor](bool rising) {
+                    PostFromProducer(sensor, sensor->BuildThresholdEvent(rising, GetBootTimeNs()));
+                });
+        if (threshold_events_ != nullptr) {
+            threshold_events_sensor_ = sensor;
+            return;
+        }
+    }
     if (sensor->GetPollWorker() == nullptr) {
         sensor->SetPollWorker(std::make_unique<PeriodicWorker>(
                 "iio" + std::to_string(info_.dev_num) + "-" + std::to_string(sensor->GetHandle()),
@@ -472,6 +497,14 @@ void IioDevice::StartPollLocked(IioSensor* sensor) {
 }
 
 void IioDevice::StopPoll(std::unique_lock<std::mutex>* lock, IioSensor* sensor) {
+    if (threshold_events_sensor_ == sensor) {
+        auto events = std::move(threshold_events_);
+        threshold_events_sensor_ = nullptr;
+        lock->unlock();
+        events.reset();
+        lock->lock();
+        return;
+    }
     PeriodicWorker* worker = sensor->GetPollWorker();
     if (worker == nullptr || !worker->IsRunning()) {
         return;
@@ -487,7 +520,10 @@ void IioDevice::PollSensor(IioSensor* sensor) {
     if (!sensor->IsActive()) {
         return;
     }
-    auto event = sensor->ReadEventFromSysfs(GetBootTimeNs());
+    PostFromProducer(sensor, sensor->ReadEventFromSysfs(GetBootTimeNs()));
+}
+
+void IioDevice::PostFromProducer(IioSensor* sensor, const std::optional<Event>& event) {
     if (!event.has_value()) {
         return;
     }

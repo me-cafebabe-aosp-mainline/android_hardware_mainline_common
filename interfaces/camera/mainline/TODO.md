@@ -14,9 +14,15 @@ Everything `INITIAL_IMPLEMENTATION.md` asks for is implemented.
 | VTS (`VtsAidlHalCameraProvider_TargetTest`) | passes on `virtio_arm64only`, also with `prefer_rgb` and `advertise_rgb` |
 | Media controller sensors, software ISP, facing / rotation from firmware | `msm8953-xiaomi-vince` (`mi8953_a` device tree; ov5675 behind CAMSS): preview, still capture, video |
 | Media controller sensor format discovery (active Bayer order selected; other Bayer orders filtered) | Tested live on nabu; verified running |
-| `mbus_jpeg=false` (`i9100_mainline`, rear sensor behind FIMC) | not verified: written after Aperture photo mode got no frames from the JPEG still capture mode; needs a rebuild and a retest |
-| Flash and torch | unit tests only; no test device has a flash LED yet |
+| `mbus_jpeg=false` (`i9100_mainline`, rear sensor behind FIMC) | photo mode at 800x600 |
+| `still_size=3264x2448` (`i9100_mainline`, rear sensor) | photos, a second photo and recording afterwards; a zoomed photo is not |
+| `capture_format=YU12` (`i9100_mainline`, FIMC converts the sensors' YUV422) | preview, still capture, video |
+| Flash and torch | `i9100_mainline`, rear camera |
 | Camera hwdb (`70-cameras.hwdb`, installed by the device tree) | not verified: tests pushed only the APEX. It covers few devices, mostly x86 laptops, so it is low priority |
+| Autofocus on sensors that focus by themselves (`V4L2_CID_AUTO_FOCUS_*`) | `i9100_mainline`, rear sensor: continuous and triggered |
+| Scaled sizes from media pipeline scaling stages | `i9100_mainline`, front sensor: 640x480 out of 1600x1200 |
+| Exposure compensation from V4L2 controls | `i9100_mainline`, rear sensor |
+| White balance presets, effects, ISO priority from V4L2 controls | `i9100_mainline` |
 | Discovery format cache (one lookup per video node and code per scan) | not built yet |
 
 Everything up to the software ISP was tested on `virtio_arm64only` with a
@@ -70,20 +76,26 @@ Quality, mostly for the phones (CAMSS + software ISP):
    resolution, e.g. 13 MP, is slow); flicker (50 / 60 Hz) aware exposure;
    advertise longer minimum frame durations for raw modes where processing
    is slower than the sensor.
-4. Autofocus: lens sub-devices (VCM) through ancillary links,
-   `V4L2_CID_FOCUS_ABSOLUTE`, a contrast AF algorithm on ISP statistics, and
-   the AF modes / states / triggers. Everything is fixed focus now.
-5. Exposure compensation (`AE_COMPENSATION_RANGE` is 0 now), through the
-   ISP's AE target or V4L2 exposure controls.
+4. Autofocus for lens sub-devices (VCM) through ancillary links:
+   `V4L2_CID_FOCUS_ABSOLUTE` and a contrast AF algorithm on ISP statistics.
+   Only sensors that focus by themselves (`V4L2_CID_AUTO_FOCUS_*`) do now.
+5. Exposure compensation on cameras without `V4L2_CID_AUTO_EXPOSURE_BIAS`
+   (software ISP: its AE target).
 6. Flash: real flash current through the LED flash class strobe
    (`flash_brightness`, `flash_timeout`, `flash_strobe`) timed to the
-   capture frame; auto flash decided from the ISP's exposure and gain rather
-   than preview brightness.
-7. Media pipelines: use scaling stages instead of passing sizes through.
+   capture frame, or fired by the sensor's own ISP during its still capture;
+   auto flash decided from the ISP's exposure and gain rather than preview
+   brightness.
+7. Media pipelines: list only the scaled sizes the driver accepts. Now every
+   smaller standard size of the sensor's aspect ratio is listed, and one the
+   driver refuses is scaled from the full frame on the CPU.
 
 Larger features, deferred on purpose:
 
-8. Zero-copy capture (DMABUF) instead of MMAP buffers and CPU copies.
+8. Zero-copy capture (DMABUF) instead of MMAP buffers and CPU copies, with an
+   optional mem-to-mem scaler for cropping and scaling. Done for `YU12` capture
+   to planar YUV outputs with a `Scaler` library.
+   RGBA and JPEG outputs and other capture formats still use the CPU.
 9. FFmpeg for H.264 UVC cameras. Opt-in (it only builds for ARM64); ask the
    maintainer before adding it. libyuv / libjpeg-turbo handle MJPEG.
 10. RAW stream output (`RAW_SENSOR`) for raw sensors.

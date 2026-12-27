@@ -597,7 +597,8 @@ int32_t GbmMesaMapperV5::getStandardMetadata(buffer_handle_t handle, F&& provide
         return provide(static_cast<PixelFormat>(hnd->format));
     }
     if constexpr (metadataType == StandardMetadataType::PIXEL_FORMAT_FOURCC) {
-        auto forcc_format = static_cast<uint32_t>(gralloc_gm_android_format_to_gbm_format(hnd->format));
+        const uint32_t forcc_format =
+                gralloc_gm_android_format_to_gbm_format(hnd->format, hnd->usage);
         if (forcc_format > 0)
             return provide(forcc_format);
         return -AIMAPPER_ERROR_UNSUPPORTED;
@@ -635,7 +636,7 @@ int32_t GbmMesaMapperV5::getStandardMetadata(buffer_handle_t handle, F&& provide
                                                &yuvHeight)) {
             const int64_t stride = hnd->stride;
             const int64_t chromaRows = DIV_ROUND_UP(hnd->height, 2);
-            if (gralloc_gm_use_ycbcr_420_888_nv12()) {
+            if (gralloc_gm_use_ycbcr_420_888_nv12(hnd->usage)) {
                 // Semi-planar NV12 (Y + interleaved CbCr) in one linear R8 buffer.
                 const int64_t ySize = stride * hnd->height;
                 const int64_t chromaSize = stride * chromaRows;
@@ -824,7 +825,8 @@ int32_t GbmMesaMapperV5::getStandardMetadata(buffer_handle_t handle, F&& provide
             });
             return provide(planeLayouts);
         }
-        getPlaneLayouts(gralloc_gm_android_format_to_gbm_format(hnd->format), &planeLayouts);
+        getPlaneLayouts(gralloc_gm_android_format_to_gbm_format(hnd->format, hnd->usage),
+                        &planeLayouts);
 
         for (size_t plane = 0; plane < planeLayouts.size(); plane++) {
             PlaneLayout& planeLayout = planeLayouts[plane];

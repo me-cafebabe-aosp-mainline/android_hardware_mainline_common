@@ -44,6 +44,9 @@ class V4l2SubDevice : public SubDevice {
     std::optional<ControlRange> GetControlRange(uint32_t id) override {
         return GetV4l2ControlRange(fd_.get(), id);
     }
+    std::vector<ControlMenuItem> GetControlMenu(uint32_t id) override {
+        return GetV4l2ControlMenu(fd_.get(), id);
+    }
     bool SetControl(uint32_t id, int32_t value) override {
         return SetV4l2Control(fd_.get(), path_.c_str(), id, value);
     }
@@ -103,6 +106,29 @@ class V4l2SubDevice : public SubDevice {
                                 << "x" << requested.height;
         }
         return MbusFormat{format.format.code, format.format.width, format.format.height};
+    }
+
+    bool HasSelection(uint32_t pad, uint32_t target) override {
+        v4l2_subdev_selection selection = {};
+        selection.pad = pad;
+        selection.target = target;
+        selection.which = V4L2_SUBDEV_FORMAT_ACTIVE;
+        return Xioctl(fd_.get(), VIDIOC_SUBDEV_G_SELECTION, &selection) == 0;
+    }
+
+    Result<void> SetSelection(uint32_t pad, uint32_t target, uint32_t width,
+                              uint32_t height) override {
+        v4l2_subdev_selection selection = {};
+        selection.pad = pad;
+        selection.target = target;
+        selection.which = V4L2_SUBDEV_FORMAT_ACTIVE;
+        selection.r.width = width;
+        selection.r.height = height;
+        if (Xioctl(fd_.get(), VIDIOC_SUBDEV_S_SELECTION, &selection) != 0) {
+            return ErrnoError() << path_ << ": VIDIOC_SUBDEV_S_SELECTION pad " << pad << " "
+                                << width << "x" << height;
+        }
+        return {};
     }
 
     Result<Fraction> SetFrameInterval(uint32_t pad, const Fraction& requested) override {

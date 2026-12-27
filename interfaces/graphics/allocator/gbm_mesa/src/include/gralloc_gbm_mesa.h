@@ -52,6 +52,7 @@ static inline size_t gralloc_shared_metadata_size(void) {
 #define GRALLOC_SCANOUT_LINEAR_PROP "vendor.gralloc.scanout_linear"
 // Back YCbCr_420_888 buffers with semi-planar NV12 instead of planar I420.
 #define GRALLOC_YCBCR_420_888_NV12_PROP "vendor.gralloc.ycbcr_420_888_nv12"
+#define GRALLOC_YCBCR_420_888_NV12_ENCODER_PROP "vendor.gralloc.ycbcr_420_888_nv12_encoder"
 // Back YCBCR_P010 buffers with semi-planar P010 in a single linear R8 buffer.
 #define GRALLOC_YCBCR_P010_LINEAR_PROP "vendor.gralloc.ycbcr_p010_linear"
 
@@ -85,8 +86,8 @@ typedef struct bo_data {
  */
 int gralloc_gbm_device_init();
 
-uint32_t gralloc_gm_android_format_to_gbm_format(uint32_t android_format);
-bool gralloc_gm_use_ycbcr_420_888_nv12();
+uint32_t gralloc_gm_android_format_to_gbm_format(uint32_t android_format, uint32_t android_usage);
+bool gralloc_gm_use_ycbcr_420_888_nv12(uint32_t android_usage);
 bool gralloc_gm_use_ycbcr_p010_linear();
 unsigned int gralloc_gm_get_gbm_flags_from_android_usage(int usage, int format);
 int gralloc_gm_get_bpp_from_gbm_format(int gbm_format);
@@ -113,8 +114,9 @@ bool gralloc_gm_get_blob_backing_size(uint32_t android_format, uint32_t width, u
  *   Cb  offset S * height,                 stride S/2, (height + 1) / 2 rows
  *   Cr  offset S * height + S/2 * ((height + 1) / 2) after Cb, stride S/2
  *
- * When vendor.gralloc.ycbcr_420_888_nv12=true it uses the semi-planar NV12
- * layout instead:
+ * When vendor.gralloc.ycbcr_420_888_nv12=true, or for a buffer with the video
+ * encoder usage when vendor.gralloc.ycbcr_420_888_nv12_encoder=true, it uses
+ * the semi-planar NV12 layout instead:
  *
  *   Y     offset 0,          stride S, height rows
  *   CbCr  offset S * height, stride S, (height + 1) / 2 rows
