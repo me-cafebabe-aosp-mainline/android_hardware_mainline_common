@@ -1,0 +1,14 @@
+//
+// SPDX-FileCopyrightText: The LineageOS Project
+// SPDX-License-Identifier: Apache-2.0
+//
+
+cc_binary {
+    name: "wlanaddr",
+    vendor: true,
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+    srcs: ["wlanaddr.c"],
+}
