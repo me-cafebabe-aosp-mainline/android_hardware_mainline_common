@@ -1,0 +1,18 @@
+//
+// SPDX-FileCopyrightText: The LineageOS Project
+// SPDX-License-Identifier: Apache-2.0
+//
+
+apex {
+    name: "com.android.hardware.wifi.mainline",
+    manifest: "apex_manifest.json",
+    key: "com.android.hardware.key",
+    certificate: ":com.android.hardware.certificate",
+    file_contexts: "file_contexts",
+    updatable: false,
+    vendor: true,
+
+    // Brings its VINTF fragment along
+    binaries: ["android.hardware.wifi-service.mainline"],
+    prebuilts: ["android.hardware.wifi-service.mainline.rc"],
+}

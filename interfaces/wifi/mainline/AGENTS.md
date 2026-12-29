@@ -32,11 +32,14 @@ Only two parts are ours:
 - Only delete interfaces that were added here. The driver does not make its own
   ones again.
 - Keep the service name `vendor.wifi_hal_legacy`, AOSP's.
+- The service is only installed through the APEX in `apex/`. Its manifest name is
+  AOSP's, `com.android.hardware.wifi`, and the paths in the init file use it.
 - `WIFI_HAL_INTERFACE_COMBINATIONS` is compiled into AOSP's library. It can not
   be read from the driver at run time.
 
 ## References
 
 - AOSP service: `hardware/interfaces/wifi/aidl/default/`
+- AOSP APEX: `hardware/interfaces/wifi/apex/`
 - Function table: `hardware/interfaces/wifi/legacy_headers/include/hardware_legacy/wifi_hal.h`
 - VTS: `hardware/interfaces/wifi/aidl/vts/`

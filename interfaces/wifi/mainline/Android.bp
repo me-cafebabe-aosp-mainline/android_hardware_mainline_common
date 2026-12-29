@@ -3,10 +3,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
+prebuilt_etc {
+    name: "android.hardware.wifi-service.mainline.rc",
+    vendor: true,
+    src: "android.hardware.wifi-service.mainline.rc",
+    installable: false,
+}
+
 cc_binary {
     name: "android.hardware.wifi-service.mainline",
     relative_install_path: "hw",
     vendor: true,
+    installable: false, // installed through the APEX
     cppflags: [
         "-Wall",
         "-Werror",
@@ -31,6 +39,5 @@ cc_binary {
         "libxml2",
     ],
     static_libs: ["android.hardware.wifi-service-lib"],
-    init_rc: ["android.hardware.wifi-service.mainline.rc"],
     vintf_fragment_modules: ["android.hardware.wifi-service.xml"],
 }

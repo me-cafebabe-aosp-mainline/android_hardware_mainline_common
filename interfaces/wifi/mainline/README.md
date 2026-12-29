@@ -10,7 +10,7 @@ hotspot took its interface.
 ## Use
 
 In a device tree on `device/mainline/common`, set `TARGET_WIFI_HAL := mainline`.
-Elsewhere, install `android.hardware.wifi-service.mainline`.
+Elsewhere, install the APEX `com.android.hardware.wifi.mainline`.
 
 Then say in the board configuration what may run together:
 
